@@ -30,6 +30,9 @@ def _database_url() -> str | URL:
 
 def build_engine(url: str | URL | None = None):
     database_url = url or _database_url()
+    if isinstance(database_url, str) and database_url.startswith(("postgres://", "postgresql://")):
+        database_url = database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        database_url = database_url.replace("postgresql://", "postgresql+psycopg://", 1)
     is_sqlite = (
         database_url.startswith("sqlite")
         if isinstance(database_url, str)

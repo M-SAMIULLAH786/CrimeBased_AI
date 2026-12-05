@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: safeguard-ai-api
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.3
+      - key: SAFEGUARD_DATABASE_URL
+        fromDatabase:
+          name: safeguard-ai-db
+          property: connectionString
+      - key: SAFEGUARD_SECRET_KEY
+        generateValue: true
+      - key: ADMIN_USERNAME
+        sync: false
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      - key: SAFEGUARD_CORS_ORIGINS
+        value: http://localhost:8501,http://127.0.0.1:8501
+      - key: SAFEGUARD_TOKEN_TTL_MINUTES
+        value: "60"
+databases:
+  - name: safeguard-ai-db
+    databaseName: safeguard
+    user: safeguard
+    plan: basic-256mb
+    region: oregon
