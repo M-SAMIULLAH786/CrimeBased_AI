@@ -1,0 +1,62 @@
+{
+  "mae": 1.0872860322175268,
+  "rmse": 1.320529355878021,
+  "test_records": 108,
+  "train_records": 432,
+  "test_start": "2025-05-25T00:00:00+00:00",
+  "test_end": "2025-06-29T00:00:00+00:00",
+  "target": "daily area-level incident count",
+  "regression_comparisons": {
+    "poisson_regressor": {
+      "mae": 1.0872860322175268,
+      "rmse": 1.320529355878021,
+      "test_records": 108
+    },
+    "random_forest_regressor": {
+      "mae": 1.0722110155790712,
+      "rmse": 1.3381764069667195,
+      "test_records": 108
+    },
+    "xgboost_regressor": {
+      "mae": 1.0636159181594849,
+      "rmse": 1.3166398200585667,
+      "test_records": 108
+    },
+    "seasonal_naive_weekday_mean": {
+      "mae": 1.0361552028218695,
+      "rmse": 1.3062174469224084,
+      "test_records": 108
+    }
+  },
+  "occurrence_classifier": {
+    "logistic_regression": {
+      "status": "evaluated",
+      "task": "daily area incident occurrence (count > 0), not incident count",
+      "precision": 0.7407407407407407,
+      "recall": 1.0,
+      "f1": 0.851063829787234,
+      "false_positive_rate": 1.0,
+      "confusion_matrix_labels": [
+        "no_incident",
+        "incident"
+      ],
+      "confusion_matrix": [
+        [
+          0,
+          28
+        ],
+        [
+          0,
+          80
+        ]
+      ],
+      "test_records": 108
+    },
+    "warning": "Occurrence classification is a different target from count regression."
+  },
+  "training_data_synthetic": true,
+  "synthetic_records": 776,
+  "coverage_assumption": "Zero-count area-days assume complete reporting coverage for the full input date range.",
+  "split": "chronological 80/20 by distinct dates; no date overlaps between train and test",
+  "warning": "Metrics apply only to the supplied dataset and are not a validated operational safety estimate."
+}
