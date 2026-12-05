@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: safeguard
+      POSTGRES_USER: safeguard
+      POSTGRES_PASSWORD: ${SAFEGUARD_DB_PASSWORD:?Set SAFEGUARD_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U safeguard -d safeguard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+  api:
+    build: .
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000
+    environment:
+      SAFEGUARD_DB_HOST: db
+      SAFEGUARD_DB_PORT: 5432
+      SAFEGUARD_DB_NAME: safeguard
+      SAFEGUARD_DB_USER: safeguard
+      SAFEGUARD_DB_PASSWORD: ${SAFEGUARD_DB_PASSWORD:?Set SAFEGUARD_DB_PASSWORD}
+      SAFEGUARD_SECRET_KEY: ${SAFEGUARD_SECRET_KEY:?Set SAFEGUARD_SECRET_KEY}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:?Set ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models/historical:/app/models/historical:ro
+    depends_on:
+      db:
+        condition: service_healthy
+  dashboard:
+    build: .
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.port 8501
+    environment:
+      SAFEGUARD_API_URL: http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+volumes:
+  postgres_data:
