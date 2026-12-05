@@ -23,6 +23,7 @@ from backend.schemas import (
 from backend.security import get_current_user, issue_token, require_operator, verify_password
 from src.anomaly import detect_anomaly
 from src.fusion import evaluate_signal
+from src.vision import VideoInspectionError, inspect_video
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -233,14 +234,28 @@ def predict(payload: PredictionRequest, db: Session = Depends(get_db), user: Use
 
 @app.post("/api/video/analyze")
 async def analyze_video(file: UploadFile = File(...), user: User = Depends(require_operator), db: Session = Depends(get_db)):
-    suffix = Path(file.filename or "").suffix.lower()
-    allowed = set(os.getenv("SAFEGUARD_ALLOWED_VIDEO_SUFFIXES", ".mp4,.avi,.mov,.mkv").split(","))
-    if suffix not in allowed:
-        raise HTTPException(status_code=415, detail="Unsupported video file suffix.")
-    max_bytes = int(os.getenv("SAFEGUARD_MAX_VIDEO_BYTES", str(100 * 1024 * 1024)))
+    analysis = await _inspect_uploaded_video(file)
+    _audit(
+        db, user, "video.motion_summary.created", "video",
+        details={"bytes": analysis["bytes_processed"], "frames_read": analysis["frames_read"]},
+    )
+    db.commit()
+    return analysis
+
+
+async def _inspect_uploaded_video(file: UploadFile) -> dict:
     temp_path = None
-    size = 0
     try:
+        suffix = Path(file.filename or "").suffix.lower()
+        allowed = {
+            extension.strip().lower()
+            for extension in os.getenv("SAFEGUARD_ALLOWED_VIDEO_SUFFIXES", ".mp4,.avi,.mov,.mkv").split(",")
+        }
+        if suffix not in allowed:
+            raise HTTPException(status_code=415, detail="Unsupported video file suffix.")
+        max_bytes = int(os.getenv("SAFEGUARD_MAX_VIDEO_BYTES", str(100 * 1024 * 1024)))
+        max_frames = int(os.getenv("SAFEGUARD_MAX_VIDEO_FRAMES", "10000"))
+        size = 0
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as temporary:
             temp_path = temporary.name
             while chunk := await file.read(1024 * 1024):
@@ -249,25 +264,13 @@ async def analyze_video(file: UploadFile = File(...), user: User = Depends(requi
                     raise HTTPException(status_code=413, detail="Video exceeds configured upload size limit.")
                 temporary.write(chunk)
         try:
-            import cv2
-        except ImportError as exc:
-            raise HTTPException(status_code=503, detail="OpenCV is unavailable; video inspection is disabled.") from exc
-        capture = cv2.VideoCapture(temp_path)
-        if not capture.isOpened():
-            raise HTTPException(status_code=422, detail="Uploaded file could not be decoded as video.")
-        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        fps = float(capture.get(cv2.CAP_PROP_FPS))
-        capture.release()
-        _audit(db, user, "video.inspected", "video", details={"bytes": size, "frames": frame_count})
-        db.commit()
+            analysis = inspect_video(temp_path, max_decoded_frames=max_frames)
+        except VideoInspectionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
+            **analysis,
             "filename": Path(file.filename or "upload").name,
             "bytes_processed": size,
-            "frame_count": frame_count,
-            "fps": fps if fps > 0 else None,
-            "events": [],
-            "detector_status": "unavailable",
-            "message": "Video metadata was inspected; no event detector is installed and no events were inferred.",
             "retained": False,
         }
     finally:
@@ -301,6 +304,69 @@ def create_camera(payload: CameraCreate, db: Session = Depends(get_db), user: Us
     _audit(db, user, "camera.configured", "camera", str(camera.id), {"authorized": True})
     db.commit()
     return {"id": camera.id, "name": camera.name, "status": camera.status}
+
+
+@app.post("/api/cameras/{camera_id}/analyze")
+async def analyze_camera_clip(
+    camera_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_operator),
+):
+    camera = db.get(Camera, camera_id)
+    if camera is None:
+        raise HTTPException(status_code=404, detail="Camera configuration not found.")
+    if not camera.authorized:
+        raise HTTPException(status_code=403, detail="Camera must be explicitly authorized before processing its clip.")
+    analysis = await _inspect_uploaded_video(file)
+    event = CameraEvent(
+        camera_id=camera.id,
+        event_type="uploaded_clip_motion_summary",
+        details={
+            "analysis_mode": "offline_uploaded_clip",
+            "safety_inference": "none",
+            "observations": analysis["observations"],
+            "frames_read": analysis["frames_read"],
+            "sampled_frames": analysis["sampled_frames"],
+            "truncated": analysis["truncated"],
+        },
+    )
+    db.add(event)
+    db.flush()
+    _audit(
+        db, user, "camera.uploaded_clip_analyzed", "camera", str(camera.id),
+        {"camera_event_id": event.id, "analysis_mode": "offline_uploaded_clip"},
+    )
+    db.commit()
+    return {
+        **analysis,
+        "camera_id": camera.id,
+        "camera_name": camera.name,
+        "camera_stream_accessed": False,
+        "message": "Uploaded clip processed offline; the configured camera stream was not contacted.",
+    }
+
+
+@app.get("/api/cameras/{camera_id}/events")
+def camera_events(
+    camera_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if db.get(Camera, camera_id) is None:
+        raise HTTPException(status_code=404, detail="Camera configuration not found.")
+    rows = db.scalars(
+        select(CameraEvent)
+        .where(CameraEvent.camera_id == camera_id)
+        .order_by(desc(CameraEvent.observed_at))
+        .limit(100)
+    ).all()
+    return [{
+        "id": row.id,
+        "event_type": row.event_type,
+        "observed_at": row.observed_at.isoformat(),
+        "details": row.details,
+    } for row in rows]
 
 
 @app.post("/api/sensors", status_code=201)

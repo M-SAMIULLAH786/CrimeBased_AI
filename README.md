@@ -10,8 +10,8 @@ SafeGuard AI is a local-first public-safety prototype for **area-level incident 
 - SQLite by default, with PostgreSQL configuration for Docker/local deployments.
 - Incident and area-level prediction APIs, sensor threshold/anomaly processing, camera configuration records, alerts, verification, resolution, and dashboard summaries.
 - A transparent rule-based signal fusion and response recommendation engine. Verified emergency alerts bypass historical risk scoring.
-- CSV preprocessing and a chronological Poisson-regression baseline, with held-out metrics generated only from the actual input data.
-- Video upload/frame inspection with OpenCV; no event detector is loaded, so it reports detector unavailability rather than fabricating detections.
+- CSV preprocessing and chronological comparisons of Poisson, Random Forest, CPU XGBoost, seasonal-naive count baselines, plus Logistic Regression for the separate incident-occurrence task.
+- Offline OpenCV video processing measures sampled-frame visual change. It never labels safety events or generates alerts; camera-associated processing only accepts uploaded clips and never contacts the configured stream URL.
 - Streamlit dashboard with login and incident, sensor, map-summary, alert, model, and camera views.
 - Deterministic synthetic data generation for local testing, clearly labeled as synthetic.
 
@@ -67,8 +67,10 @@ All `/api/*` endpoints except `/api/health` and `/api/auth/token` require a bear
 | GET/POST | `/api/incidents` | Read or submit incident reports |
 | GET | `/api/predictions` | Read stored area-level prediction records |
 | POST | `/api/predict` | Request an advisory from a trained local model |
-| POST | `/api/video/analyze` | Inspect uploaded video frames; detectors remain unavailable |
+| POST | `/api/video/analyze` | Sample uploaded video frames for visual-change summaries; no event detector |
 | GET/POST | `/api/cameras` | List/add explicitly authorized camera configurations |
+| POST | `/api/cameras/{id}/analyze` | Process an uploaded clip offline for an authorized camera record |
+| GET | `/api/cameras/{id}/events` | Read stored offline clip summaries |
 | POST | `/api/sensors` | Store readings and evaluate safety thresholds |
 | GET/POST | `/api/alerts` | Read alerts or submit a structured signal for fusion |
 | POST | `/api/alerts/{id}/verify` | Verify or dismiss an alert (operator role required) |
@@ -79,7 +81,7 @@ All `/api/*` endpoints except `/api/health` and `/api/auth/token` require a bear
 
 ## Data format and model
 
-Incident CSV training expects `timestamp`, `area_id`, `latitude`, and `longitude`. It aggregates the observed incident count by area and day, creates calendar features, and uses an 80/20 split by distinct chronological dates. Zero-count area-days assume complete reporting coverage throughout the input date range. If the CSV marks records as synthetic, the trained model's evaluation metadata and predictions retain that synthetic flag. `scripts/import_incidents.py` loads validated rows into the configured database. A PoissonRegressor predicts **daily area incident counts**, not people or individual behavior. A dataset with insufficient history or area coverage will fail validation instead of producing misleading metrics.
+Incident CSV training expects `timestamp`, `area_id`, `latitude`, and `longitude`. It compares Poisson, Random Forest, CPU XGBoost, and area/weekday seasonal-naive count baselines on an 80/20 split by distinct chronological dates. Logistic Regression is evaluated separately for binary incident occurrence (`count > 0`), with precision/recall/F1/false-positive rate and a confusion matrix; it is not presented as a count model. Zero-count area-days assume complete reporting coverage throughout the input date range. If the CSV marks records as synthetic, the trained model's evaluation metadata and predictions retain that synthetic flag. `scripts/import_incidents.py` loads validated rows into the configured database. A PoissonRegressor predicts **daily area incident counts**, not people or individual behavior. A dataset with insufficient history or area coverage will fail validation instead of producing misleading metrics.
 
 No public dataset is bundled or downloaded. See [Dataset notes](docs/DATASETS.md), [model limitations](docs/MODELS.md), [privacy and security](docs/PRIVACY.md), and [development log](DEVELOPMENT_LOG.md).
 

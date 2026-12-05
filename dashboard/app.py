@@ -105,9 +105,12 @@ elif page == "Geographic Intelligence":
         st.dataframe(pd.DataFrame(predictions or []), use_container_width=True)
 
 elif page == "Live Monitoring":
-    st.warning("No camera stream is connected. Camera records are configuration-only; this build does not contact streams.")
     cameras = api("GET", "/api/cameras")
     st.dataframe(pd.DataFrame(cameras or []), use_container_width=True)
+    st.warning(
+        "Live streams are not connected. Only clips explicitly uploaded by an operator are analyzed; "
+        "configured URLs are never opened."
+    )
     with st.expander("Configure explicitly authorized camera metadata"):
         with st.form("camera"):
             name = st.text_input("Camera name")
@@ -124,12 +127,31 @@ elif page == "Live Monitoring":
             if result:
                 st.success(f"Saved metadata; status: {result['status']}")
                 st.rerun()
-    st.subheader("Analyze uploaded video")
+    st.subheader("Offline uploaded-clip processing")
+    st.caption(
+        "The fallback measures sampled-frame visual change only. It has no safety event detector, "
+        "does not infer danger/safety, and does not create alerts."
+    )
+    authorized_cameras = [camera for camera in (cameras or []) if camera["authorized"]]
+    camera_options = {"Unassociated clip": None}
+    camera_options.update({f"{camera['name']} · {camera['area_id']}": camera["id"] for camera in authorized_cameras})
+    selected_camera = st.selectbox("Associated authorized camera record", list(camera_options))
     video = st.file_uploader("Video file", type=["mp4", "avi", "mov", "mkv"])
-    if video and st.button("Inspect video metadata"):
-        result = api("POST", "/api/video/analyze", files={"file": (video.name, video.getvalue(), video.type or "application/octet-stream")})
+    if video and st.button("Process uploaded clip offline"):
+        camera_id = camera_options[selected_camera]
+        path = f"/api/cameras/{camera_id}/analyze" if camera_id else "/api/video/analyze"
+        result = api("POST", path, files={"file": (video.name, video.getvalue(), video.type or "application/octet-stream")})
         if result:
             st.json(result)
+    if authorized_cameras:
+        history_camera = st.selectbox(
+            "Processed-clip history",
+            authorized_cameras,
+            format_func=lambda camera: f"{camera['name']} · {camera['area_id']}",
+            key="camera-history",
+        )
+        history = api("GET", f"/api/cameras/{history_camera['id']}/events")
+        st.dataframe(pd.DataFrame(history or []), use_container_width=True)
 
 elif page == "Incident Management":
     records = api("GET", "/api/incidents")

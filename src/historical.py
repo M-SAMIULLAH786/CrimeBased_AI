@@ -2,15 +2,42 @@ from pathlib import Path
 
 import joblib
 import json
+import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
-from sklearn.linear_model import PoissonRegressor
-from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LogisticRegression, PoissonRegressor
+from sklearn.metrics import (
+    confusion_matrix,
+    f1_score,
+    mean_absolute_error,
+    mean_squared_error,
+    precision_score,
+    recall_score,
+)
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 REQUIRED = {"timestamp", "area_id", "latitude", "longitude"}
 FEATURES = ["area_id", "day_of_week", "month", "day_of_year"]
+
+
+def _feature_transformer() -> ColumnTransformer:
+    return ColumnTransformer(
+        [
+            ("area", OneHotEncoder(handle_unknown="ignore"), ["area_id"]),
+            ("numeric", StandardScaler(), ["day_of_week", "month", "day_of_year"]),
+        ]
+    )
+
+
+def _regression_metrics(actual, predicted) -> dict:
+    predicted = np.asarray(predicted).clip(min=0)
+    return {
+        "mae": float(mean_absolute_error(actual, predicted)),
+        "rmse": float(mean_squared_error(actual, predicted) ** 0.5),
+        "test_records": int(len(actual)),
+    }
 
 
 def load_incidents(path: str | Path) -> pd.DataFrame:
@@ -69,6 +96,9 @@ def daily_area_counts(data: pd.DataFrame) -> pd.DataFrame:
 
 
 def train_evaluate(data: pd.DataFrame) -> tuple[Pipeline, dict]:
+    data = data.copy()
+    if "synthetic" not in data.columns:
+        data["synthetic"] = False
     daily = daily_area_counts(data)
     if daily["date"].nunique() < 5 or len(daily) < 10:
         raise ValueError("At least five distinct days and ten area-day records are required.")
@@ -79,26 +109,90 @@ def train_evaluate(data: pd.DataFrame) -> tuple[Pipeline, dict]:
     test = daily[daily["date"] > split_date]
     if test.empty:
         raise ValueError("Chronological holdout is empty; provide more observations.")
-    features = ColumnTransformer(
-        [
-            ("area", OneHotEncoder(handle_unknown="ignore"), ["area_id"]),
-            ("numeric", StandardScaler(), ["day_of_week", "month", "day_of_year"]),
-        ]
-    )
-    model = Pipeline([("features", features), ("regressor", PoissonRegressor(alpha=0.1, max_iter=500))])
-    model.fit(train[FEATURES], train["incident_count"])
-    predicted = model.predict(test[FEATURES]).clip(min=0)
     actual = test["incident_count"].to_numpy()
-    mae = float(mean_absolute_error(actual, predicted))
-    rmse = float(mean_squared_error(actual, predicted) ** 0.5)
+    model = Pipeline([
+        ("features", _feature_transformer()),
+        ("regressor", PoissonRegressor(alpha=0.1, max_iter=500)),
+    ])
+    model.fit(train[FEATURES], train["incident_count"])
+    poisson_metrics = _regression_metrics(actual, model.predict(test[FEATURES]))
+
+    from xgboost import XGBRegressor
+
+    regression_comparisons = {"poisson_regressor": poisson_metrics}
+    alternatives = {
+        "random_forest_regressor": RandomForestRegressor(
+            n_estimators=100, min_samples_leaf=2, random_state=42, n_jobs=1,
+        ),
+        "xgboost_regressor": XGBRegressor(
+            n_estimators=100,
+            max_depth=3,
+            learning_rate=0.05,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            objective="count:poisson",
+            eval_metric="mae",
+            tree_method="hist",
+            random_state=42,
+            n_jobs=1,
+            verbosity=0,
+        ),
+    }
+    for name, estimator in alternatives.items():
+        candidate = Pipeline([("features", _feature_transformer()), ("regressor", estimator)])
+        candidate.fit(train[FEATURES], train["incident_count"])
+        regression_comparisons[name] = _regression_metrics(actual, candidate.predict(test[FEATURES]))
+
+    seasonal_means = train.groupby(["area_id", "day_of_week"])["incident_count"].mean()
+    global_mean = float(train["incident_count"].mean())
+    seasonal_predictions = [
+        float(seasonal_means.get((row.area_id, row.day_of_week), global_mean))
+        for row in test[["area_id", "day_of_week"]].itertuples(index=False)
+    ]
+    regression_comparisons["seasonal_naive_weekday_mean"] = _regression_metrics(actual, seasonal_predictions)
+
+    occurrence_target = (train["incident_count"] > 0).astype(int)
+    if occurrence_target.nunique() < 2:
+        logistic_metrics = {"status": "not_evaluated", "reason": "Training holdout has only one occurrence class."}
+    else:
+        classifier = Pipeline([
+            ("features", _feature_transformer()),
+            ("classifier", LogisticRegression(max_iter=1000, random_state=42)),
+        ])
+        classifier.fit(train[FEATURES], occurrence_target)
+        actual_occurrence = (test["incident_count"] > 0).astype(int)
+        predicted_occurrence = classifier.predict(test[FEATURES])
+        true_negative, false_positive, false_negative, true_positive = confusion_matrix(
+            actual_occurrence, predicted_occurrence, labels=[0, 1],
+        ).ravel()
+        logistic_metrics = {
+            "status": "evaluated",
+            "task": "daily area incident occurrence (count > 0), not incident count",
+            "precision": float(precision_score(actual_occurrence, predicted_occurrence, zero_division=0)),
+            "recall": float(recall_score(actual_occurrence, predicted_occurrence, zero_division=0)),
+            "f1": float(f1_score(actual_occurrence, predicted_occurrence, zero_division=0)),
+            "false_positive_rate": (
+                float(false_positive / (false_positive + true_negative))
+                if false_positive + true_negative
+                else None
+            ),
+            "confusion_matrix_labels": ["no_incident", "incident"],
+            "confusion_matrix": [[int(true_negative), int(false_positive)], [int(false_negative), int(true_positive)]],
+            "test_records": int(len(test)),
+        }
     metrics = {
-        "mae": mae,
-        "rmse": rmse,
+        "mae": poisson_metrics["mae"],
+        "rmse": poisson_metrics["rmse"],
         "test_records": int(len(test)),
         "train_records": int(len(train)),
         "test_start": test["date"].min().isoformat(),
         "test_end": test["date"].max().isoformat(),
         "target": "daily area-level incident count",
+        "regression_comparisons": regression_comparisons,
+        "occurrence_classifier": {
+            "logistic_regression": logistic_metrics,
+            "warning": "Occurrence classification is a different target from count regression.",
+        },
         "training_data_synthetic": bool(data["synthetic"].any()),
         "synthetic_records": int(data["synthetic"].sum()),
         "coverage_assumption": "Zero-count area-days assume complete reporting coverage for the full input date range.",

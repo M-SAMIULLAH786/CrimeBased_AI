@@ -26,6 +26,13 @@ def test_csv_cleaning_and_chronological_evaluation(tmp_path):
     assert metrics["mae"] >= 0
     assert metrics["training_data_synthetic"] is True
     assert metrics["synthetic_records"] == 40
+    assert set(metrics["regression_comparisons"]) == {
+        "poisson_regressor",
+        "random_forest_regressor",
+        "xgboost_regressor",
+        "seasonal_naive_weekday_mean",
+    }
+    assert metrics["occurrence_classifier"]["logistic_regression"]["status"] == "not_evaluated"
 
 
 def test_missing_fields_are_rejected(tmp_path):
@@ -44,3 +51,22 @@ def test_daily_aggregation_includes_zero_count_days():
     })
     daily = daily_area_counts(rows)
     assert daily["incident_count"].tolist() == [1, 0, 1]
+
+
+def test_logistic_occurrence_baseline_reports_classification_metrics():
+    start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    rows = []
+    for day in range(20):
+        if day % 2 == 0:
+            rows.append({
+                "timestamp": (start + timedelta(days=day)).isoformat(),
+                "area_id": "area-a",
+                "latitude": 10.0,
+                "longitude": 20.0,
+            })
+    _, metrics = train_evaluate(pd.DataFrame(rows))
+    logistic = metrics["occurrence_classifier"]["logistic_regression"]
+    assert logistic["status"] == "evaluated"
+    assert logistic["task"].startswith("daily area incident occurrence")
+    assert 0 <= logistic["false_positive_rate"] <= 1
+    assert sum(map(sum, logistic["confusion_matrix"])) == logistic["test_records"]

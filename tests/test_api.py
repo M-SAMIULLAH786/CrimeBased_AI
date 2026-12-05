@@ -44,7 +44,7 @@ def test_video_upload_rejects_nonvideo(client, auth_headers):
     assert response.status_code == 415
 
 
-def test_video_upload_reports_detector_unavailable(client, auth_headers, tmp_path):
+def test_video_upload_measures_frame_change_without_event_detection(client, auth_headers, tmp_path):
     import cv2
     import numpy as np
     import pytest
@@ -53,8 +53,8 @@ def test_video_upload_reports_detector_unavailable(client, auth_headers, tmp_pat
     writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 5, (32, 32))
     if not writer.isOpened():
         pytest.skip("MJPG video encoding is unavailable in this environment.")
-    for _ in range(2):
-        writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
+    writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
+    writer.write(np.full((32, 32, 3), 255, dtype=np.uint8))
     writer.release()
     response = client.post(
         "/api/video/analyze",
@@ -62,10 +62,72 @@ def test_video_upload_reports_detector_unavailable(client, auth_headers, tmp_pat
         files={"file": ("sample.avi", video_path.read_bytes(), "video/x-msvideo")},
     )
     assert response.status_code == 200
-    assert response.json()["frame_count"] == 2
+    assert response.json()["declared_frame_count"] == 2
+    assert response.json()["sampled_frames"] == 2
+    assert response.json()["mean_normalized_frame_difference"] > 0
     assert response.json()["events"] == []
     assert response.json()["detector_status"] == "unavailable"
+    assert response.json()["safety_inference"] == "none"
     assert response.json()["retained"] is False
+
+
+def test_authorized_camera_clip_is_offline_and_auditable(client, auth_headers, tmp_path):
+    import cv2
+    import numpy as np
+    import pytest
+
+    camera = client.post("/api/cameras", headers=auth_headers, json={
+        "name": "authorized-camera", "area_id": "area-a",
+        "stream_url": "rtsp://camera.example/stream",
+        "authorized": True, "enabled_categories": ["smoke"],
+    })
+    assert camera.status_code == 201
+    camera_id = camera.json()["id"]
+    video_path = tmp_path / "camera-clip.avi"
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 5, (32, 32))
+    if not writer.isOpened():
+        pytest.skip("MJPG video encoding is unavailable in this environment.")
+    writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
+    writer.write(np.full((32, 32, 3), 255, dtype=np.uint8))
+    writer.release()
+
+    response = client.post(
+        f"/api/cameras/{camera_id}/analyze",
+        headers=auth_headers,
+        files={"file": ("camera-clip.avi", video_path.read_bytes(), "video/x-msvideo")},
+    )
+    assert response.status_code == 200
+    assert response.json()["camera_stream_accessed"] is False
+    assert response.json()["events"] == []
+    assert response.json()["safety_inference"] == "none"
+    history = client.get(f"/api/cameras/{camera_id}/events", headers=auth_headers)
+    assert history.status_code == 200
+    assert history.json()[0]["event_type"] == "uploaded_clip_motion_summary"
+    assert history.json()[0]["details"]["analysis_mode"] == "offline_uploaded_clip"
+
+
+def test_unauthorized_camera_cannot_process_uploaded_clip(client, auth_headers):
+    from backend.database import SessionLocal
+    from backend.models import Camera
+
+    with SessionLocal() as db:
+        camera = Camera(
+            name="not-authorized",
+            stream_url="rtsp://camera.example/stream",
+            area_id="area-a",
+            authorized=False,
+            status="disconnected",
+        )
+        db.add(camera)
+        db.commit()
+        camera_id = camera.id
+    response = client.post(
+        f"/api/cameras/{camera_id}/analyze",
+        headers=auth_headers,
+        files={"file": ("clip.avi", b"not inspected", "video/x-msvideo")},
+    )
+    assert response.status_code == 403
+    assert "explicitly authorized" in response.json()["detail"]
 
 
 def test_camera_url_does_not_accept_embedded_credentials(client, auth_headers):
