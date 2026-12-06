@@ -52,7 +52,19 @@ Synthetic data is not evidence about real crime patterns. The model command prin
 
 `docker compose up --build` starts PostgreSQL, the API, and the dashboard. Configure `SAFEGUARD_SECRET_KEY`, `SAFEGUARD_DB_PASSWORD`, and `ADMIN_USERNAME` in the shell or an ignored `.env` file before startup. If `ADMIN_PASSWORD` is omitted, the API generates one and prints it once at startup. The database is persisted in a named volume; a locally trained model can be mounted read-only from `models/historical/`.
 
-## Hosted deployment
+## Free public demo on Streamlit Community Cloud
+
+The public demo runs entirely in Streamlit and uses deterministic synthetic records; it does not connect to the authenticated API, a database, or any paid service. The existing authenticated API-backed dashboard remains available when demo mode is disabled.
+
+1. In Streamlit Community Cloud, create an app from this repository's `main` branch and set the entry point to `dashboard/app.py`. Select **Python 3.12** in Advanced settings.
+2. In **Settings → Secrets**, add `SAFEGUARD_DEMO_MODE = "true"`. The same setting can be provided as an environment variable when running outside Community Cloud.
+3. Deploy. The app opens directly in demo mode with no username or password. Alternatively, use `dashboard/demo.py` as the entry point for the standalone demo.
+
+For local use, set `SAFEGUARD_DEMO_MODE=true` before running `streamlit run dashboard/app.py`. To launch the standalone demo, run `streamlit run dashboard/demo.py`. Demo incidents, sensors, alerts, map summaries, and forecasts are synthetic and labeled as such. Video inspection accepts only files uploaded by the viewer and does not create events or alerts.
+
+## Authenticated backend deployment
+
+The following optional deployment runs the API-backed mode. It is not needed for the free Community Cloud demo.
 
 The repository includes `render.yaml` for the FastAPI service and a persistent Render PostgreSQL database. The Blueprint generates `SAFEGUARD_SECRET_KEY` and `ADMIN_PASSWORD`; set `ADMIN_USERNAME` when prompted. Render connects the database as `SAFEGUARD_DATABASE_URL`, and the backend normalizes Render's PostgreSQL URL to the installed psycopg v3 driver. Render's database plan is paid; review the plan and pricing before creating resources.
 

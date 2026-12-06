@@ -1,6 +1,8 @@
 import pandas as pd
 import pytest
+from streamlit.testing.v1 import AppTest
 
+from dashboard.demo import build_demo_forecasts
 from dashboard.mode import demo_mode_enabled
 from src.demo import (
     build_demo_signals,
@@ -29,6 +31,37 @@ def test_synthetic_incidents_are_reproducible_and_labeled():
         generate_demo_incidents(days=9)
 
 
+def test_synthetic_alerts_are_reproducible_and_labeled():
+    incidents = generate_demo_incidents(days=14)
+    sensors = generate_demo_sensor_readings(periods=24)
+    first = fuse_demo_signals(build_demo_signals(incidents, sensors))
+    second = fuse_demo_signals(build_demo_signals(incidents, sensors))
+    assert first == second
+    assert all(alert["synthetic"] for alert in first)
+    assert all(signal["synthetic"] for alert in first for signal in alert["source_signals"])
+
+
+def test_streamlit_entry_point_opens_without_login_in_demo_mode(monkeypatch):
+    monkeypatch.setenv("SAFEGUARD_DEMO_MODE", "true")
+    app = AppTest.from_file("dashboard/app.py").run()
+    assert not app.exception
+    assert any("DEMO MODE" in element.value for element in app.warning)
+    assert not any("Sign in" in element.value for element in app.subheader)
+
+
+def test_streamlit_entry_point_falls_back_to_login_without_secrets(monkeypatch):
+    monkeypatch.delenv("SAFEGUARD_DEMO_MODE", raising=False)
+    app = AppTest.from_file("dashboard/app.py").run()
+    assert not app.exception
+    assert any("Sign in" in element.value for element in app.subheader)
+
+
+def test_demo_script_runs_as_a_standalone_streamlit_app():
+    app = AppTest.from_file("dashboard/demo.py").run()
+    assert not app.exception
+    assert any("DEMO MODE" in element.value for element in app.warning)
+
+
 def test_demo_model_trains_forecasts_and_round_trips(tmp_path):
     incidents = generate_demo_incidents(days=28)
     model, metrics = train_evaluate(incidents)
@@ -37,6 +70,10 @@ def test_demo_model_trains_forecasts_and_round_trips(tmp_path):
     assert all("mean_poisson_deviance" in row for row in metrics["regression_comparisons"].values())
     forecast = predict_area(model, "demo-area-north", "2025-07-01")
     assert forecast >= 0
+    forecasts = build_demo_forecasts(model, incidents)
+    pd.testing.assert_frame_equal(forecasts, build_demo_forecasts(model, incidents))
+    assert forecasts["synthetic"].all()
+    assert forecasts["forecast_for"].min() == incidents["timestamp"].max().normalize() + pd.Timedelta(days=1)
 
     save_model(model, tmp_path, metrics)
     loaded = load_model(tmp_path / "poisson_area_model.joblib")
