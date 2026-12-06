@@ -359,7 +359,7 @@ def analyze_evidence_with_huggingface(
     evidence: list[dict],
     *,
     api_key: str,
-    model: str = "Qwen/Qwen2.5-VL-7B-Instruct",
+    model: str = "Qwen/Qwen2.5-VL-3B-Instruct",
     timeout_seconds: int = 90,
 ) -> list[dict]:
     """Review sampled video frames with a Hugging Face vision-language model."""
