@@ -340,9 +340,9 @@ def analyze_video_with_gemini(
             "Priority is only for an observable event: high for a clear immediate hazard (flames/collision), "
             "medium for plausible fall/smoke/altercation needing prompt human review, low for uncertain or "
             "minor cues. Do not claim a crime occurred. If no safety event is clear, return an empty segments "
-            "array. JSON shape: {\\"segments\\":[{\\"start_seconds\\":1.0,\\"end_seconds\\":2.0,"
-            "\\"event_type\\":\\"uncertain\\",\\"review_priority\\":\\"low\\","
-            "\\"confidence\\":0.0,\\"description\\":\\"...\\",\\"visible_items\\":[\\"road\\"]}]}"
+            'array. JSON shape: {"segments":[{"start_seconds":1.0,"end_seconds":2.0,'
+            '"event_type":"uncertain","review_priority":"low",'
+            '"confidence":0.0,"description":"...","visible_items":["road"]}]}'
         )
         response = requests.post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
