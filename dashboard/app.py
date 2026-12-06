@@ -3,7 +3,6 @@ import os
 import pandas as pd
 import requests
 import streamlit as st
-from streamlit.errors import StreamlitSecretNotFoundError
 
 from dashboard.mode import demo_mode_enabled
 
@@ -15,7 +14,7 @@ demo_mode_setting = os.getenv("SAFEGUARD_DEMO_MODE")
 if demo_mode_setting is None:
     try:
         demo_mode_setting = st.secrets.get("SAFEGUARD_DEMO_MODE")
-    except StreamlitSecretNotFoundError:
+    except FileNotFoundError:
         demo_mode_setting = None
 
 if demo_mode_enabled(demo_mode_setting):

@@ -49,6 +49,13 @@ def test_streamlit_entry_point_opens_without_login_in_demo_mode(monkeypatch):
     assert not any("Sign in" in element.value for element in app.subheader)
 
 
+def test_streamlit_entry_point_falls_back_to_login_without_secrets(monkeypatch):
+    monkeypatch.delenv("SAFEGUARD_DEMO_MODE", raising=False)
+    app = AppTest.from_file("dashboard/app.py").run()
+    assert not app.exception
+    assert any("Sign in" in element.value for element in app.subheader)
+
+
 def test_demo_script_runs_as_a_standalone_streamlit_app():
     app = AppTest.from_file("dashboard/demo.py").run()
     assert not app.exception
