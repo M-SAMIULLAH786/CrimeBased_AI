@@ -422,9 +422,13 @@ def analyze_evidence_with_huggingface(
     except requests.RequestException as exc:
         raise VisionAPIError("Could not reach Hugging Face for visual review.") from exc
     if response.status_code != 200:
+        # Include a short provider message so deployment logs reveal whether the
+        # failure is authentication, model routing, payload validation, or quota.
+        detail = (response.text or "").strip().replace("\\n", " ")[:700]
+        suffix = f" Provider message: {detail}" if detail else ""
         raise VisionAPIError(
-            f"Hugging Face visual review failed (HTTP {response.status_code}). "
-            "Check HF_TOKEN, model/provider availability, and account limits."
+            f"Hugging Face visual review failed (HTTP {response.status_code})."
+            f"{suffix}"
         )
     try:
         body = response.json()
