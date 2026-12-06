@@ -3,6 +3,7 @@ import os
 import tempfile
 from pathlib import Path
 
+import cv2
 import pandas as pd
 import streamlit as st
 
