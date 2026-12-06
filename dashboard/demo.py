@@ -210,9 +210,10 @@ def _render_video() -> None:
         st.error(f"File is {uploaded.size / (1024 * 1024):.1f} MB. The maximum is 32 MB.")
         return
     st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
+    gemini_key_available = bool(_get_vision_api_key())
     use_ai_review = st.checkbox(
-        "Also run AI visual review on up to 4 evidence frames (external Gemini API call)",
-        value=False,
+        "Run online Gemini visual review on up to 4 evidence frames",
+        value=gemini_key_available,
         help="Requires GEMINI_API_KEY in Streamlit Secrets. Provider quotas or charges may apply.",
     )
     if st.button("Analyze video", type="primary"):
@@ -297,9 +298,12 @@ def _render_video() -> None:
                 st.markdown(f"**{row['timestamp_seconds']:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} review priority**")
                 st.write(row["description"])
                 st.caption(
+                    f"Event review priority: {row.get('hazard_review_level', row['review_priority']).upper()} · "
                     f"Model estimate: {row['confidence_uncalibrated']:.2f} (uncalibrated) · "
-                    "Human verification required"
+                    "This is not a person-level risk score"
                 )
+                if row.get("visible_items"):
+                    st.write("Visible items:", ", ".join(row["visible_items"]))
             st.download_button(
                 "Download AI visual review (JSON)",
                 json.dumps(ai_rows, indent=2).encode("utf-8"),
@@ -311,7 +315,16 @@ def _render_video() -> None:
         st.caption(result["limitations"])
         st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
     if not _get_vision_api_key():
-        st.caption("Optional AI visual review is currently off: no Gemini API key was found. Offline analysis remains available.")
+        st.warning(
+            "Online Gemini review needs a server-side GEMINI_API_KEY. Add it in "
+            "Streamlit Cloud → App settings → Secrets, then reboot the app. "
+            "Evidence pictures and offline observations work without this key."
+        )
+    if evidence:
+        st.caption(
+            "Evidence pictures above are sampled directly from your uploaded clip. "
+            "They may show people or objects, but the system does not assign dangerousness to individuals."
+        )
 
 
 def _render_incidents() -> None:
