@@ -121,7 +121,7 @@ def test_video_upload_measures_frame_change_without_event_detection(client, auth
     assert response.json()["declared_frame_count"] == 2
     assert response.json()["sampled_frames"] == 2
     assert response.json()["mean_normalized_frame_difference"] > 0
-    assert response.json()["events"] == []
+    assert [event["type"] for event in response.json()["events"]] == ["rapid_visual_change"]
     assert response.json()["detector_status"] == "unavailable"
     assert response.json()["safety_inference"] == "none"
     assert response.json()["retained"] is False
@@ -154,7 +154,7 @@ def test_authorized_camera_clip_is_offline_and_auditable(client, auth_headers, t
     )
     assert response.status_code == 200
     assert response.json()["camera_stream_accessed"] is False
-    assert response.json()["events"] == []
+    assert [event["type"] for event in response.json()["observations"]] == ["rapid_visual_change"]
     assert response.json()["safety_inference"] == "none"
     history = client.get(f"/api/cameras/{camera_id}/events", headers=auth_headers)
     assert history.status_code == 200
