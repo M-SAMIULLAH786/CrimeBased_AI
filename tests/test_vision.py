@@ -19,7 +19,8 @@ def test_video_fallback_reports_frame_change_without_safety_claim(tmp_path):
     assert result["frames_read"] == 2
     assert result["sampled_frames"] == 2
     assert result["mean_normalized_frame_difference"] > 0
-    assert result["events"] == []
+    assert [event["type"] for event in result["events"]] == ["rapid_visual_change"]
+    assert result["observations"] == result["events"]
     assert result["detector_status"] == "unavailable"
     assert result["safety_inference"] == "none"
     assert result["width"] == 32
