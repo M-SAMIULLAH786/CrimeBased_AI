@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from src.vision import inspect_video
+from src.vision import EventDetection, extract_evidence_frames, inspect_video
 
 
 def test_video_fallback_reports_frame_change_without_safety_claim(tmp_path):
@@ -22,6 +22,12 @@ def test_video_fallback_reports_frame_change_without_safety_claim(tmp_path):
     assert result["events"] == []
     assert result["detector_status"] == "unavailable"
     assert result["safety_inference"] == "none"
+    assert result["width"] == 32
+    assert result["height"] == 32
+    assert result["sample_timestamps_seconds"] == [0.0, 0.2]
+    evidence = extract_evidence_frames(path, max_frames=2)
+    assert [frame["timestamp_seconds"] for frame in evidence] == [0.0, 0.2]
+    assert evidence[0]["frame"].shape == (32, 32, 3)
     limited = inspect_video(path, max_decoded_frames=1)
     assert limited["frames_read"] == 1
     assert limited["truncated"] is True
@@ -30,3 +36,24 @@ def test_video_fallback_reports_frame_change_without_safety_claim(tmp_path):
 def test_video_sampling_limits_are_validated(tmp_path):
     with pytest.raises(ValueError, match="positive"):
         inspect_video(tmp_path / "missing.avi", max_decoded_frames=0)
+
+
+def test_event_detector_interface_only_reports_explicit_model_results(tmp_path):
+    path = tmp_path / "detector.avi"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 5, (32, 32))
+    if not writer.isOpened():
+        pytest.skip("MJPG video encoding is unavailable in this environment.")
+    writer.write(np.zeros((32, 32, 3), dtype=np.uint8))
+    writer.release()
+
+    class ExplicitTestDetector:
+        detector_id = "test-event-model"
+
+        def detect(self, frame, *, timestamp_seconds):
+            assert frame.shape == (32, 32, 3)
+            return [EventDetection("test_event", 0.8, f"Test detection at {timestamp_seconds:.1f}s.")]
+
+    result = inspect_video(path, detector=ExplicitTestDetector())
+    assert result["detector_status"] == "test-event-model"
+    assert result["events"][0]["type"] == "test_event"
+    assert result["safety_inference"] == "none"

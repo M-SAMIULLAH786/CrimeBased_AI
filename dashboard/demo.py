@@ -1,0 +1,385 @@
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from src.demo import (
+    DEMO_AREAS,
+    build_demo_signals,
+    fuse_demo_signals,
+    generate_demo_incidents,
+    generate_demo_sensor_readings,
+    transition_demo_alert,
+)
+from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
+from src.vision import VideoInspectionError, extract_evidence_frames, inspect_video
+
+
+PAGES = [
+    "Main Dashboard",
+    "Geographic Intelligence",
+    "Video Intelligence",
+    "Incident Management",
+    "Alert Management",
+    "Sensor Monitoring",
+    "AI Model Center",
+    "Settings and Security",
+]
+
+
+def _initialize_demo_data() -> None:
+    if "demo_incidents" not in st.session_state:
+        st.session_state.demo_incidents = generate_demo_incidents()
+    if "demo_sensors" not in st.session_state:
+        st.session_state.demo_sensors = generate_demo_sensor_readings()
+    if "demo_alerts" not in st.session_state:
+        signals = build_demo_signals(st.session_state.demo_incidents, st.session_state.demo_sensors)
+        st.session_state.demo_alerts = fuse_demo_signals(signals)
+    st.session_state.demo_user = {
+        "username": "demo-operator",
+        "role": "demo reviewer",
+        "permissions": ["view synthetic data", "review demo alerts", "train local baseline"],
+    }
+
+
+def _train_baseline() -> None:
+    model, metrics = train_evaluate(st.session_state.demo_incidents)
+    daily = daily_area_counts(st.session_state.demo_incidents)
+    test_start = pd.Timestamp(metrics["test_start"])
+    holdout = daily[daily["date"] >= test_start].copy()
+    holdout["predicted"] = model.predict(holdout[FEATURES]).clip(min=0)
+    holdout["residual"] = holdout["incident_count"] - holdout["predicted"]
+    st.session_state.demo_model = model
+    st.session_state.demo_metrics = metrics
+    st.session_state.demo_holdout = holdout
+
+
+def _forecast_frame() -> pd.DataFrame:
+    model = st.session_state.get("demo_model")
+    if model is None:
+        return pd.DataFrame()
+    dates = pd.date_range(pd.Timestamp.now(tz="UTC").normalize(), periods=7, freq="D")
+    rows = []
+    for area_id, latitude, longitude in DEMO_AREAS:
+        for date in dates:
+            rows.append({
+                "area_id": area_id,
+                "forecast_for": date,
+                "estimated_incidents": predict_area(model, area_id, date),
+                "latitude": latitude,
+                "longitude": longitude,
+                "synthetic": True,
+            })
+    return pd.DataFrame(rows)
+
+
+def _display_priority(priority: str) -> None:
+    color = {
+        "critical": "🔴",
+        "high": "🟠",
+        "review": "🟡",
+        "advisory": "🔵",
+    }.get(priority, "⚪")
+    st.markdown(f"**{color} {priority.upper()}**")
+
+
+def _render_dashboard() -> None:
+    incidents = st.session_state.demo_incidents
+    sensors = st.session_state.demo_sensors
+    alerts = st.session_state.demo_alerts
+    cols = st.columns(4)
+    cols[0].metric("Synthetic incidents", len(incidents))
+    cols[1].metric("Areas represented", incidents["area_id"].nunique())
+    cols[2].metric("Sensor anomalies", int(sensors["anomaly"].sum()))
+    cols[3].metric(
+        "Alerts awaiting review",
+        sum(alert["status"] == "pending_verification" for alert in alerts),
+    )
+    st.caption("Every record and forecast on this page is synthetic; it is not operational intelligence.")
+
+    daily = incidents.assign(date=pd.to_datetime(incidents["timestamp"]).dt.floor("D"))
+    timeline = daily.groupby("date").size().rename("synthetic incidents")
+    st.subheader("Incident timeline")
+    st.line_chart(timeline)
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Incidents by area")
+        st.bar_chart(incidents.groupby("area_id").size().rename("incidents"))
+    with right:
+        st.subheader("Incidents by category")
+        st.bar_chart(incidents.groupby("category").size().rename("incidents"))
+    model_metrics = st.session_state.get("demo_metrics")
+    if model_metrics:
+        st.success(
+            f"Baseline trained on {model_metrics['train_records']} area-days; "
+            f"chronological holdout MAE {model_metrics['mae']:.3f}, "
+            f"RMSE {model_metrics['rmse']:.3f}."
+        )
+    else:
+        st.info("Train the synthetic baseline in AI Model Center to enable area-level forecasts.")
+    open_alerts = [alert for alert in alerts if alert["status"] not in {"dismissed", "resolved"}]
+    if open_alerts:
+        st.subheader("Priority alerts for human review")
+        st.dataframe(pd.DataFrame([{
+            "area": alert["area_id"],
+            "category": alert["event_category"],
+            "priority": alert["priority"],
+            "status": alert["status"],
+            "sources": ", ".join(alert["sources"]),
+        } for alert in open_alerts]), use_container_width=True, hide_index=True)
+
+
+def _render_geographic() -> None:
+    incidents = st.session_state.demo_incidents
+    st.subheader("Synthetic area-level intelligence")
+    st.caption("Map coordinates and historical counts are generated test data, not verified hotspots.")
+    area_counts = incidents.groupby("area_id", as_index=False).agg(
+        incident_count=("category", "size"),
+        latitude=("latitude", "median"),
+        longitude=("longitude", "median"),
+    )
+    st.map(area_counts.rename(columns={"latitude": "lat", "longitude": "lon"}), size="incident_count")
+    st.dataframe(area_counts, use_container_width=True, hide_index=True)
+    forecast = _forecast_frame()
+    if forecast.empty:
+        if st.button("Train baseline and generate forecasts"):
+            with st.spinner("Training chronological baseline comparisons..."):
+                _train_baseline()
+            st.rerun()
+        return
+    st.subheader("Next 7 days: daily area-count estimates")
+    latest = forecast.groupby("area_id", as_index=False).agg(
+        estimated_incidents=("estimated_incidents", "mean"),
+        latitude=("latitude", "first"),
+        longitude=("longitude", "first"),
+    )
+    st.map(latest.rename(columns={"latitude": "lat", "longitude": "lon"}), size="estimated_incidents")
+    st.line_chart(forecast.pivot(index="forecast_for", columns="area_id", values="estimated_incidents"))
+    st.dataframe(forecast, use_container_width=True, hide_index=True)
+    st.caption("Forecasts estimate daily counts by area only; they do not predict individuals or confirm events.")
+
+
+def _render_video() -> None:
+    st.subheader("Offline uploaded-video inspection")
+    st.warning(
+        "Experimental visual analysis only: sampled-frame brightness and pixel changes are not safety-event "
+        "detections and never create alerts. No live streams are accessed."
+    )
+    uploaded = st.file_uploader("Upload a video for local offline inspection", type=["mp4", "avi", "mov", "mkv"])
+    if not uploaded:
+        st.info("Upload a short, explicitly authorized clip to inspect frame timestamps and visual summaries.")
+        return
+    st.video(uploaded.getvalue())
+    if not st.button("Inspect uploaded clip offline"):
+        return
+
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=Path(uploaded.name).suffix or ".video", delete=False) as file:
+            file.write(uploaded.getvalue())
+            temporary_path = file.name
+        result = inspect_video(temporary_path, max_decoded_frames=5000, max_sampled_frames=100)
+        st.session_state.demo_video_result = result
+        st.json({
+            key: value for key, value in result.items()
+            if key not in {"observations", "sample_timestamps_seconds"}
+        })
+        if result["sample_timestamps_seconds"]:
+            st.caption("Sampled frame timestamps (seconds)")
+            st.write(", ".join(f"{time:.2f}" for time in result["sample_timestamps_seconds"][:20]))
+        for evidence in extract_evidence_frames(temporary_path, max_frames=3):
+            st.image(evidence["frame"], caption=f"Sample frame at {evidence['timestamp_seconds']:.2f}s")
+        if result["observations"]:
+            st.subheader("Experimental visual-change observations")
+            st.dataframe(pd.DataFrame(result["observations"]), use_container_width=True, hide_index=True)
+    except (OSError, VideoInspectionError, ValueError) as exc:
+        st.error(f"Could not inspect this uploaded video: {exc}")
+    finally:
+        if temporary_path and os.path.exists(temporary_path):
+            os.unlink(temporary_path)
+
+
+def _render_incidents() -> None:
+    incidents = st.session_state.demo_incidents
+    st.subheader("Synthetic incident records")
+    st.caption("Demo mode only displays and generates synthetic records; it cannot modify API/database records.")
+    if st.button("Regenerate deterministic sample incidents and sensors"):
+        st.session_state.demo_incidents = generate_demo_incidents()
+        st.session_state.demo_sensors = generate_demo_sensor_readings()
+        st.session_state.demo_alerts = fuse_demo_signals(build_demo_signals(
+            st.session_state.demo_incidents, st.session_state.demo_sensors
+        ))
+        st.session_state.pop("demo_model", None)
+        st.session_state.pop("demo_metrics", None)
+        st.session_state.pop("demo_holdout", None)
+        st.rerun()
+    category = st.selectbox("Filter category", ["All", *sorted(incidents["category"].unique())])
+    area = st.selectbox("Filter area", ["All", *sorted(incidents["area_id"].unique())])
+    visible = incidents
+    if category != "All":
+        visible = visible[visible["category"] == category]
+    if area != "All":
+        visible = visible[visible["area_id"] == area]
+    st.dataframe(visible, use_container_width=True, hide_index=True)
+    st.download_button(
+        "Download synthetic incident CSV",
+        incidents.to_csv(index=False).encode("utf-8"),
+        file_name="safeguard-synthetic-incidents.csv",
+        mime="text/csv",
+    )
+
+
+def _render_alerts() -> None:
+    st.subheader("Human-reviewed synthetic alerts")
+    st.caption("Fusion preserves source signals and explanations; no alert authorizes consequential action.")
+    alerts = st.session_state.demo_alerts
+    if not alerts:
+        st.info("No demo alerts yet.")
+        return
+    for index, alert in enumerate(alerts):
+        with st.container(border=True):
+            st.markdown(f"### {alert['event_category']} · {alert['area_id']}")
+            _display_priority(alert["priority"])
+            st.write(f"Status: **{alert['status']}** · Sources: {', '.join(alert['sources'])}")
+            st.write(alert["explanation"])
+            st.write(f"Recommendation: {alert['recommendation']}")
+            with st.expander("Source signals and evidence"):
+                st.json(alert["source_signals"])
+            note = st.text_input("Human review note", key=f"demo-note-{alert['id']}")
+            action = None
+            if alert["status"] == "pending_verification":
+                left, right = st.columns(2)
+                if left.button("Verify", key=f"demo-verify-{alert['id']}"):
+                    action = "verify"
+                if right.button("Dismiss", key=f"demo-dismiss-{alert['id']}"):
+                    action = "dismiss"
+            elif alert["status"] == "verified":
+                if st.button("Record demo response", key=f"demo-assign-{alert['id']}"):
+                    action = "assign"
+            elif alert["status"] == "action_assigned":
+                if st.button("Resolve demo alert", key=f"demo-resolve-{alert['id']}"):
+                    action = "resolve"
+            if action:
+                try:
+                    st.session_state.demo_alerts[index] = transition_demo_alert(alert, action, note)
+                    st.rerun()
+                except ValueError as exc:
+                    st.error(str(exc))
+
+
+def _render_sensors() -> None:
+    readings = st.session_state.demo_sensors
+    st.subheader("Synthetic sensor monitoring")
+    st.caption("Thresholds are illustrative; sensor anomalies require on-site verification.")
+    selected_area = st.selectbox("Area", sorted(readings["area_id"].unique()))
+    selected_metric = st.selectbox("Metric", sorted(readings["metric"].unique()))
+    view = readings[
+        (readings["area_id"] == selected_area) & (readings["metric"] == selected_metric)
+    ].sort_values("observed_at")
+    chart = view.set_index("observed_at")[["value"]]
+    st.line_chart(chart)
+    anomalies = view[view["anomaly"]]
+    if anomalies.empty:
+        st.success("No threshold anomaly in the selected synthetic series.")
+    else:
+        st.warning(f"{len(anomalies)} abnormal or invalid reading(s) in the selected series.")
+        st.dataframe(
+            anomalies[["observed_at", "sensor_id", "metric", "value", "critical", "explanation"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+    with st.expander("All synthetic sensor readings"):
+        st.dataframe(readings, use_container_width=True, hide_index=True)
+
+
+def _render_model_center() -> None:
+    st.subheader("Area-level model laboratory")
+    st.warning(
+        "Synthetic-data evaluation is a reproducible software demonstration, not evidence that crime "
+        "can be accurately predicted in real settings."
+    )
+    if st.button("Train and evaluate baseline models"):
+        with st.spinner("Training Poisson, Random Forest, CPU XGBoost and seasonal-naive baselines..."):
+            try:
+                _train_baseline()
+            except (ValueError, ImportError) as exc:
+                st.error(f"Model training failed: {exc}")
+            else:
+                st.success("Training and chronological holdout evaluation completed.")
+    metrics = st.session_state.get("demo_metrics")
+    if not metrics:
+        st.info("No model has been trained in this session.")
+        return
+    cols = st.columns(3)
+    cols[0].metric("Holdout MAE", f"{metrics['mae']:.3f}")
+    cols[1].metric("Holdout RMSE", f"{metrics['rmse']:.3f}")
+    cols[2].metric("Holdout area-days", metrics["test_records"])
+    st.caption(f"Chronological holdout: {metrics['test_start']} to {metrics['test_end']}; {metrics['split']}.")
+    comparison = pd.DataFrame(metrics["regression_comparisons"]).T
+    st.subheader("Count-model baseline comparison")
+    st.dataframe(comparison, use_container_width=True)
+    holdout = st.session_state.demo_holdout
+    st.subheader("Actual versus Poisson estimate")
+    by_day = holdout.groupby("date")[["incident_count", "predicted"]].sum()
+    st.line_chart(by_day)
+    st.subheader("Residual analysis")
+    st.bar_chart(holdout.groupby("date")["residual"].mean().rename("mean residual"))
+    st.write({
+        "target": metrics["target"],
+        "training_data_synthetic": metrics["training_data_synthetic"],
+        "coverage_assumption": metrics["coverage_assumption"],
+        "occurrence_classifier": metrics["occurrence_classifier"]["logistic_regression"],
+        "limitations": metrics["warning"],
+    })
+    forecasts = _forecast_frame()
+    if not forecasts.empty:
+        st.subheader("7-day synthetic area forecast")
+        st.line_chart(forecasts.pivot(index="forecast_for", columns="area_id", values="estimated_incidents"))
+        st.dataframe(forecasts, use_container_width=True, hide_index=True)
+        st.caption("Forecasts are daily area-level estimates, not predictions about individuals or current incidents.")
+    st.download_button(
+        "Download holdout evaluation JSON",
+        json.dumps(metrics, indent=2),
+        file_name="safeguard-demo-evaluation.json",
+        mime="application/json",
+    )
+
+
+def _render_settings() -> None:
+    user = st.session_state.demo_user
+    st.subheader("Demo identity and permissions")
+    st.json(user)
+    st.info(
+        "This session is local to the Streamlit app. It has no administrator credentials, API token, "
+        "database access, or destructive API permissions."
+    )
+    st.subheader("Data provenance")
+    st.write("Synthetic incident rows:", len(st.session_state.demo_incidents))
+    st.write("Synthetic sensor rows:", len(st.session_state.demo_sensors))
+    st.write("Synthetic records are generated in memory and labeled `synthetic=true`.")
+
+
+def render_demo() -> None:
+    _initialize_demo_data()
+    st.title("SafeGuard AI · Demonstration")
+    st.warning(
+        "DEMO MODE — synthetic/test data only. No API is called, and no real incident or sensor records are changed.",
+        icon="🧪",
+    )
+    st.sidebar.success("DEMO MODE")
+    st.sidebar.caption("User: demo-operator · limited demo permissions")
+    page = st.sidebar.radio("Command center", PAGES)
+    renderers = {
+        "Main Dashboard": _render_dashboard,
+        "Geographic Intelligence": _render_geographic,
+        "Video Intelligence": _render_video,
+        "Incident Management": _render_incidents,
+        "Alert Management": _render_alerts,
+        "Sensor Monitoring": _render_sensors,
+        "AI Model Center": _render_model_center,
+        "Settings and Security": _render_settings,
+    }
+    renderers[page]()

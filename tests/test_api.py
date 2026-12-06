@@ -3,6 +3,11 @@ def test_health_and_authentication_required(client):
     assert client.get("/api/dashboard").status_code == 401
 
 
+def test_demo_setting_does_not_disable_api_authentication(client, monkeypatch):
+    monkeypatch.setenv("SAFEGUARD_DEMO_MODE", "true")
+    assert client.get("/api/dashboard").status_code == 401
+
+
 def test_sensor_alert_verification_lifecycle(client, auth_headers):
     sensor = client.post("/api/sensors", headers=auth_headers, json={
         "sensor_id": "sensor-1", "area_id": "area-a", "metric": "smoke", "value": 0.9,
