@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import math
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +24,39 @@ class VideoEventDetector(Protocol):
     detector_id: str
 
     def detect(self, frame: np.ndarray, *, timestamp_seconds: float) -> list[EventDetection]:
-        """Return event-specific detections for one sampled frame."""
+        """Return cautious, frame-level observations."""
+
+
+class OpenCVHOGPersonDetector:
+    """CPU-only pedestrian-shape detector bundled with OpenCV (not identity recognition)."""
+
+    detector_id = "opencv-hog-person-v1"
+
+    def __init__(self, *, max_width: int = 640, max_people: int = 12):
+        self.max_width = max_width
+        self.max_people = max_people
+        self._hog = cv2.HOGDescriptor()
+        self._hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+
+    def detect(self, frame: np.ndarray, *, timestamp_seconds: float) -> list[EventDetection]:
+        height, width = frame.shape[:2]
+        scale = min(1.0, self.max_width / max(width, 1))
+        resized = cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale)))) if scale < 1 else frame
+        rectangles, weights = self._hog.detectMultiScale(
+            resized, winStride=(8, 8), padding=(8, 8), scale=1.05
+        )
+        count = min(len(rectangles), self.max_people)
+        if count == 0:
+            return []
+        # HOG weights are detector margins, not calibrated probabilities.
+        margin = float(np.max(np.asarray(weights).reshape(-1))) if len(weights) else 0.0
+        score = float(1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, margin)))))
+        kind = "multiple_people_visible" if count >= 3 else "person_shape_visible"
+        description = (
+            f"OpenCV HOG found {count} pedestrian-like shape(s) in this sampled frame. "
+            "This is not identity recognition, a threat assessment, or proof of an incident."
+        )
+        return [EventDetection(kind, score, description)]
 
 
 def extract_evidence_frames(path: str | Path, *, max_frames: int = 3) -> list[dict]:
@@ -44,10 +78,10 @@ def extract_evidence_frames(path: str | Path, *, max_frames: int = 3) -> list[di
             ok, frame = capture.read()
             if not ok:
                 continue
-            timestamp = index / fps if math.isfinite(fps) and fps > 0 else None
+            timestamp = index / fps if math.isfinite(fps) and fps > 0 else 0.0
             evidence.append({
                 "frame_index": index,
-                "timestamp_seconds": timestamp if timestamp is not None else 0.0,
+                "timestamp_seconds": timestamp,
                 "frame": cv2.cvtColor(frame, cv2.COLOR_BGR2RGB),
             })
         return evidence
@@ -59,8 +93,9 @@ def inspect_video(
     path: str | Path,
     *,
     max_decoded_frames: int = 10000,
-    max_sampled_frames: int = 300,
+    max_sampled_frames: int = 180,
     detector: VideoEventDetector | None = None,
+    motion_threshold: float = 0.16,
 ) -> dict:
     if max_decoded_frames < 1 or max_sampled_frames < 1:
         raise ValueError("Frame processing limits must be positive.")
@@ -74,11 +109,10 @@ def inspect_video(
         width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
         stride = max(1, math.ceil(declared_frames / max_sampled_frames)) if declared_frames > 0 else 1
-        decoded_frames = 0
-        sampled_frames = 0
-        differences = []
-        events = []
-        sample_timestamps = []
+        decoded_frames = sampled_frames = 0
+        differences: list[float] = []
+        events: list[dict] = []
+        sample_timestamps: list[float] = []
         previous_gray = None
         reached_eof = False
 
@@ -91,28 +125,32 @@ def inspect_video(
             decoded_frames += 1
             if frame_index % stride:
                 continue
-            if math.isfinite(fps) and fps > 0:
-                sample_timestamps.append(frame_index / fps)
-            timestamp_seconds = frame_index / fps if math.isfinite(fps) and fps > 0 else float(frame_index)
+            timestamp = frame_index / fps if math.isfinite(fps) and fps > 0 else float(frame_index)
+            sample_timestamps.append(timestamp)
             if detector is not None:
-                for detection in detector.detect(frame, timestamp_seconds=timestamp_seconds):
-                    if (
-                        not detection.event_type.strip()
-                        or not math.isfinite(detection.confidence)
-                        or not 0 <= detection.confidence <= 1
-                    ):
+                for detection in detector.detect(frame, timestamp_seconds=timestamp):
+                    if not detection.event_type.strip() or not math.isfinite(detection.confidence) or not 0 <= detection.confidence <= 1:
                         raise ValueError("Video detector returned an invalid event detection.")
                     events.append({
                         "type": detection.event_type,
                         "confidence": float(detection.confidence),
-                        "timestamp_seconds": timestamp_seconds,
+                        "timestamp_seconds": timestamp,
                         "explanation": detection.explanation,
                         "detector": detector.detector_id,
                     })
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             gray = cv2.resize(gray, (160, 90), interpolation=cv2.INTER_AREA)
             if previous_gray is not None:
-                differences.append(float(np.mean(cv2.absdiff(gray, previous_gray))) / 255.0)
+                difference = float(np.mean(cv2.absdiff(gray, previous_gray))) / 255.0
+                differences.append(difference)
+                if difference >= motion_threshold:
+                    events.append({
+                        "type": "rapid_visual_change",
+                        "confidence": min(1.0, difference / max(motion_threshold * 2, 0.01)),
+                        "timestamp_seconds": timestamp,
+                        "explanation": "Large pixel change between sampled frames; this can be camera movement, lighting, or scene motion and is not a violence/crime classification.",
+                        "detector": "opencv-frame-difference",
+                    })
             previous_gray = gray
             sampled_frames += 1
 
@@ -126,36 +164,16 @@ def inspect_video(
             "fps": fps if math.isfinite(fps) and fps > 0 else None,
             "width": width if width > 0 else None,
             "height": height if height > 0 else None,
-            "duration_seconds": (
-                declared_frames / fps
-                if declared_frames > 0 and math.isfinite(fps) and fps > 0
-                else None
-            ),
+            "duration_seconds": declared_frames / fps if declared_frames > 0 and math.isfinite(fps) and fps > 0 else None,
             "sample_timestamps_seconds": sample_timestamps,
             "truncated": truncated,
-            "mean_normalized_frame_difference": (
-                float(np.mean(differences)) if differences else None
-            ),
-            "max_normalized_frame_difference": (
-                float(np.max(differences)) if differences else None
-            ),
-            "observations": (
-                [{
-                    "type": "sampled_frame_difference",
-                    "mean": float(np.mean(differences)),
-                    "maximum": float(np.max(differences)),
-                    "unit": "normalized pixel difference (0-1)",
-                }]
-                if differences
-                else []
-            ),
+            "mean_normalized_frame_difference": float(np.mean(differences)) if differences else None,
+            "max_normalized_frame_difference": float(np.max(differences)) if differences else None,
             "events": events,
             "detector_status": detector.detector_id if detector is not None else "unavailable",
+            "event_count": len(events),
             "safety_inference": "none",
-            "limitations": (
-                "Frame differences describe visual change only. They are not event detections, "
-                "do not indicate danger or safety, and do not generate alerts."
-            ),
+            "limitations": "This prototype detects pedestrian-like shapes and large visual changes only. It cannot reliably classify crimes, fighting, intent, danger, or identify people. All flags require human review.",
         }
     finally:
         capture.release()
