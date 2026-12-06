@@ -202,8 +202,8 @@ def _render_video() -> None:
     st.subheader("Video Intelligence · visual evidence review")
     st.info(
         "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). OpenCV performs the offline pass. "
-        "Optional Gemini video review sends the complete uploaded clip for temporal, scene-level analysis "
-        "instead of relying on only three still frames. Results are fallible and require human review."
+        "AI review tries Gemini on the complete uploaded clip first. If Gemini is unavailable, Hugging Face "
+        "reviews up to three sampled evidence frames. Results are fallible and require human review."
     )
     uploaded = st.file_uploader(
         "Upload video (maximum 32 MB)",
@@ -274,10 +274,16 @@ def _render_video() -> None:
                             f"Hugging Face: {hf_exc}"
                         )
                 elif st.session_state.get("demo_video_ai_provider") is None:
-                    st.warning(
-                        "No AI provider key is configured or available. Add GEMINI_API_KEY and/or HF_TOKEN "
-                        "in Streamlit Secrets. Offline OpenCV observations are still available."
-                    )
+                    if gemini_error:
+                        st.error(
+                            f"Gemini failed and no Hugging Face fallback token is configured: {gemini_error} "
+                            "Add HF_TOKEN in Streamlit Secrets to enable fallback. Offline observations remain available."
+                        )
+                    else:
+                        st.warning(
+                            "No AI provider key is configured. Add GEMINI_API_KEY and/or HF_TOKEN "
+                            "in Streamlit Secrets. Offline OpenCV observations are still available."
+                        )
             st.success(
                 f"Analysis complete · {result['sampled_frames']} frames sampled · "
                 f"{result['event_count']} offline review flags"
