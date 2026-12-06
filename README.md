@@ -11,7 +11,7 @@ SafeGuard AI is a local-first public-safety prototype for **area-level incident 
 - Incident and area-level prediction APIs, sensor threshold/anomaly processing, camera configuration records, alerts, verification, resolution, and dashboard summaries.
 - A transparent rule-based signal fusion and response recommendation engine. Verified emergency alerts bypass historical risk scoring.
 - CSV preprocessing and chronological comparisons of Poisson, Random Forest, CPU XGBoost, seasonal-naive count baselines, plus Logistic Regression for the separate incident-occurrence task.
-- Offline OpenCV video processing measures sampled-frame visual change. It never labels safety events or generates alerts; camera-associated processing only accepts uploaded clips and never contacts the configured stream URL.
+- Offline OpenCV video processing measures sampled-frame visual change and pedestrian-like shapes. The demo can optionally send up to four extracted evidence frames to Gemini for cautious descriptions of visible safety-related events. This is not a trained crime detector, does not identify people, and does not generate verified incidents or alerts; camera-associated processing only accepts uploaded clips and never contacts a configured stream URL.
 - Streamlit dashboard with login and incident, sensor, map-summary, alert, model, and camera views.
 - Deterministic synthetic data generation for local testing, clearly labeled as synthetic.
 
@@ -60,7 +60,7 @@ The public demo runs entirely in Streamlit and uses deterministic synthetic reco
 2. In **Settings → Secrets**, add `SAFEGUARD_DEMO_MODE = "true"`. The same setting can be provided as an environment variable when running outside Community Cloud.
 3. Deploy. The app opens directly in demo mode with no username or password. Alternatively, use `dashboard/demo.py` as the entry point for the standalone demo.
 
-For local use, set `SAFEGUARD_DEMO_MODE=true` before running `streamlit run dashboard/app.py`. To launch the standalone demo, run `streamlit run dashboard/demo.py`. Demo incidents, sensors, alerts, map summaries, and forecasts are synthetic and labeled as such. Video inspection accepts only files uploaded by the viewer and does not create events or alerts.
+For local use, set `SAFEGUARD_DEMO_MODE=true` before running `streamlit run dashboard/app.py`. To launch the standalone demo, run `streamlit run dashboard/demo.py`. Demo incidents, sensors, alerts, map summaries, and forecasts are synthetic and labeled as such. Video inspection accepts only files uploaded by the viewer. Optional Gemini review is off unless the viewer selects it and a server-side key is configured; it reviews at most four extracted still frames and returns human-review notes, not verified incidents or alerts. Add `GEMINI_API_KEY` in Streamlit Secrets to enable it; optionally set `SAFEGUARD_VISION_MODEL` (default: `gemini-3.8-flash`). Provider quotas and charges depend on the provider account. Never put the key in source code or commit it.
 
 ## Authenticated backend deployment
 
@@ -111,7 +111,7 @@ No public dataset is bundled or downloaded. See [Dataset notes](docs/DATASETS.md
 
 ## Known limitations
 
-- No trained CV event detectors, live camera-stream worker, notification integration, or external emergency dispatch.
+- No locally trained CV event detectors, live camera-stream worker, notification integration, or external emergency dispatch. Optional Gemini frame descriptions are fallible and do not replace a validated event detector.
 - Camera configuration is metadata-only; no stream is contacted by this prototype.
 - Sensor anomaly detection uses explicit configurable safety thresholds and a robust statistical baseline; it is not a validated emergency detector.
 - Authentication is password-hash plus signed bearer token and has no refresh flow, MFA, or production secret-management integration.
