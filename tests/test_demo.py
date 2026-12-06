@@ -13,7 +13,7 @@ from src.demo import (
 )
 from src.historical import load_model, predict_area, save_model, train_evaluate
 from src.analytics import filter_incidents, incident_quality_report
-from src.vision import EventDetection, OpenCVHOGPersonDetector
+from src.vision import EventDetection, OpenCVHOGPersonDetector, VisionAPIError, _parse_vision_json
 
 
 def test_demo_mode_setting_parses_explicit_values():
@@ -158,3 +158,29 @@ def test_hog_video_detector_returns_cautious_observation_contract():
     assert isinstance(detections, list)
     assert all(isinstance(item, EventDetection) for item in detections)
     assert all(0 <= item.confidence <= 1 for item in detections)
+
+
+
+def test_gemini_vision_parser_limits_labels_and_marks_review_required():
+    evidence = [{"timestamp_seconds": 4.5}, {"timestamp_seconds": 9.0}]
+    raw = """```json
+    {"frames": [
+      {"frame_index": 0, "event_type": "visible_smoke_or_flame", "review_priority": "high",
+       "confidence": 0.82, "description": "Visible smoke near the doorway."},
+      {"frame_index": 1, "event_type": "person_is_a_criminal", "review_priority": "critical",
+       "confidence": 1.4, "description": "Unsupported label."}
+    ]}
+    ```"""
+    rows = _parse_vision_json(raw, evidence)
+    assert rows[0]["timestamp_seconds"] == 4.5
+    assert rows[0]["event_type"] == "visible_smoke_or_flame"
+    assert rows[0]["review_priority"] == "high"
+    assert rows[0]["human_review_required"] is True
+    assert rows[1]["event_type"] == "uncertain"
+    assert rows[1]["review_priority"] == "medium"
+    assert rows[1]["confidence_uncalibrated"] == 1.0
+
+
+def test_gemini_vision_parser_rejects_non_json_response():
+    with pytest.raises(VisionAPIError, match="readable JSON"):
+        _parse_vision_json("I cannot provide structured observations.", [{"timestamp_seconds": 0.0}])
