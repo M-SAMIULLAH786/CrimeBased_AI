@@ -31,6 +31,7 @@ PAGES = [
     "Main Dashboard",
     "Geographic Intelligence",
     "Video Intelligence",
+    "Live Camera",
     "Incident Management",
     "Alert Management",
     "Sensor Monitoring",
@@ -199,6 +200,111 @@ def _get_huggingface_token() -> str | None:
     except (FileNotFoundError, KeyError, AttributeError):
         return None
 
+
+
+def _render_live_camera() -> None:
+    """Browser-camera live pedestrian-shape observations; no recording or identity analysis."""
+    st.subheader("Live Camera · real-time visual monitoring")
+    st.info(
+        "Use your browser camera with permission. Frames are processed in memory and are not saved. "
+        "The detector reports pedestrian-like shapes only; it does not identify people, infer intent, "
+        "or assess whether anyone is suspicious. Human review is required."
+    )
+    try:
+        import threading
+        import time
+        import av
+        from streamlit_webrtc import RTCConfiguration, VideoProcessorBase, WebRtcMode, webrtc_streamer
+    except ImportError as exc:
+        st.error(f"Live camera dependencies are unavailable: {exc}")
+        st.caption("Install the requirements.txt dependencies and restart the app.")
+        return
+
+    if "live_camera_stats" not in st.session_state:
+        st.session_state.live_camera_stats = {
+            "lock": threading.Lock(),
+            "people_like_shapes": 0,
+            "frames_processed": 0,
+            "last_detection_time": None,
+            "detections_total": 0,
+        }
+    stats = st.session_state.live_camera_stats
+
+    class LiveCameraProcessor(VideoProcessorBase):
+        def __init__(self):
+            self.hog = cv2.HOGDescriptor()
+            self.hog.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+            self.frame_index = 0
+
+        def recv(self, frame):
+            image = frame.to_ndarray(format="bgr24")
+            self.frame_index += 1
+            if self.frame_index % 5 == 0:
+                height, width = image.shape[:2]
+                scale = min(1.0, 480 / max(width, 1))
+                resized = cv2.resize(
+                    image, (max(1, int(width * scale)), max(1, int(height * scale)))
+                ) if scale < 1 else image
+                rectangles, weights = self.hog.detectMultiScale(
+                    resized, winStride=(8, 8), padding=(8, 8), scale=1.05
+                )
+                count = min(len(rectangles), 12)
+                for (x, y, w, h) in rectangles[:12]:
+                    if scale < 1:
+                        x, y, w, h = [int(value / scale) for value in (x, y, w, h)]
+                    cv2.rectangle(image, (x, y), (x + w, y + h), (40, 200, 120), 2)
+                    cv2.putText(
+                        image, "person-like shape", (x, max(18, y - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.48, (40, 200, 120), 1, cv2.LINE_AA,
+                    )
+                with stats["lock"]:
+                    stats["people_like_shapes"] = count
+                    stats["frames_processed"] += 5
+                    stats["last_detection_time"] = time.time()
+                    stats["detections_total"] += count
+            return av.VideoFrame.from_ndarray(image, format="bgr24")
+
+    ctx = webrtc_streamer(
+        key="safeguard-live-camera",
+        mode=WebRtcMode.SENDRECV,
+        video_processor_factory=LiveCameraProcessor,
+        media_stream_constraints={"video": True, "audio": False},
+        rtc_configuration=RTCConfiguration({
+            "iceServers": [{"urls": ["stun:stun.l.google.com:19302"]}]
+        }),
+        async_processing=True,
+    )
+    if ctx.state.playing:
+        @st.fragment(run_every="2s")
+        def _live_camera_metrics():
+            with stats["lock"]:
+                people_count = stats["people_like_shapes"]
+                frames = stats["frames_processed"]
+                total = stats["detections_total"]
+                last_seen = stats["last_detection_time"]
+            cols = st.columns(3)
+            cols[0].metric("Pedestrian-like shapes", people_count)
+            cols[1].metric("Frames processed", frames)
+            cols[2].metric("Cumulative shape detections", total)
+            if last_seen:
+                st.caption(f"Last detector update: {time.strftime('%H:%M:%S', time.localtime(last_seen))}")
+            st.caption(
+                "Counts are approximate HOG detections, not unique people. A person may be counted "
+                "again in later frames; false positives and missed detections are possible."
+            )
+        _live_camera_metrics()
+    else:
+        st.caption(
+            "Start the camera above and allow browser camera access. If connection fails on a restricted "
+            "network, try the app locally or configure a TURN server for your deployment."
+        )
+    if st.button("Reset live-camera counters"):
+        with stats["lock"]:
+            stats["people_like_shapes"] = 0
+            stats["frames_processed"] = 0
+            stats["last_detection_time"] = None
+            stats["detections_total"] = 0
+        st.rerun()
 
 def _render_video() -> None:
     st.subheader("Video Intelligence · visual evidence review")
@@ -683,6 +789,7 @@ def render_demo() -> None:
         "Main Dashboard": _render_dashboard,
         "Geographic Intelligence": _render_geographic,
         "Video Intelligence": _render_video,
+        "Live Camera": _render_live_camera,
         "Incident Management": _render_incidents,
         "Alert Management": _render_alerts,
         "Sensor Monitoring": _render_sensors,
