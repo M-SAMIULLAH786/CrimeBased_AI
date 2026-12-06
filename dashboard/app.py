@@ -1,4 +1,12 @@
 import os
+import sys
+from pathlib import Path
+
+# Streamlit executes this file from its own directory; add the repository root
+# so absolute imports such as dashboard.demo and src.demo resolve on Cloud.
+REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
 import pandas as pd
 import requests
