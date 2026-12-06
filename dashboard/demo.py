@@ -21,9 +21,10 @@ from src.vision import OpenCVHOGPersonDetector, VideoInspectionError, inspect_vi
 # Gemini review and evidence-frame extraction are optional capabilities. Keep
 # the dashboard importable if an older deployment has not picked up these helpers.
 try:
-    from src.vision import analyze_evidence_with_gemini, extract_evidence_frames
+    from src.vision import analyze_evidence_with_gemini, analyze_video_with_gemini, extract_evidence_frames
 except ImportError:
     analyze_evidence_with_gemini = None
+    analyze_video_with_gemini = None
     extract_evidence_frames = None
 
 
@@ -212,9 +213,9 @@ def _render_video() -> None:
     st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
     gemini_key_available = bool(_get_vision_api_key())
     use_ai_review = st.checkbox(
-        "Run online Gemini visual review on up to 4 evidence frames",
+        "Send the full uploaded video to Gemini for temporal event review",
         value=gemini_key_available,
-        help="Requires GEMINI_API_KEY in Streamlit Secrets. Provider quotas or charges may apply.",
+        help="Explicitly uploads this clip to Google's Gemini API for temporal review. Requires GEMINI_API_KEY; provider data policies, quotas and charges apply.",
     )
     if st.button("Analyze video", type="primary"):
         temporary_path = None
@@ -235,14 +236,14 @@ def _render_video() -> None:
             st.session_state.pop("demo_video_ai_review", None)
             if use_ai_review:
                 api_key = _get_vision_api_key()
-                if analyze_evidence_with_gemini is None or extract_evidence_frames is None:
-                    st.warning("AI visual review is unavailable in this deployment version. Offline analysis remains available.")
+                if analyze_video_with_gemini is None or extract_evidence_frames is None:
+                    st.warning("Online video review is unavailable in this deployment version. Offline analysis and evidence pictures remain available.")
                 elif not api_key:
                     st.warning("Gemini key not configured. Add GEMINI_API_KEY in Streamlit Secrets to enable AI visual review.")
                 else:
-                    with st.spinner("Sending up to four evidence frames for visual review..."):
-                        st.session_state.demo_video_ai_review = analyze_evidence_with_gemini(
-                            evidence,
+                    with st.spinner("Uploading the clip securely for temporal Gemini review..."):
+                        st.session_state.demo_video_ai_review = analyze_video_with_gemini(
+                            temporary_path,
                             api_key=api_key,
                             model=os.getenv("SAFEGUARD_VISION_MODEL", "gemini-3.8-flash"),
                         )
@@ -290,12 +291,14 @@ def _render_video() -> None:
                     st.image(item["frame"], caption=f"Original evidence · {item['timestamp_seconds']:.2f}s")
         ai_rows = st.session_state.get("demo_video_ai_review")
         if ai_rows is not None:
-            st.subheader("AI visual review · not a verified incident")
+            st.subheader("AI temporal video review · event-level cues only")
             if not ai_rows:
                 st.info("The vision model did not return frame observations.")
             for row in ai_rows:
                 priority = row["review_priority"].upper()
-                st.markdown(f"**{row['timestamp_seconds']:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} review priority**")
+                start_time = row.get("start_seconds", row.get("timestamp_seconds", 0.0))
+                end_time = row.get("end_seconds", start_time)
+                st.markdown(f"**{start_time:.2f}s–{end_time:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} event-review priority**")
                 st.write(row["description"])
                 st.caption(
                     f"Event review priority: {row.get('hazard_review_level', row['review_priority']).upper()} · "
