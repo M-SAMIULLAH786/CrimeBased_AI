@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from src.analytics import filter_incidents, incident_quality_report
 from src.demo import (
     DEMO_AREAS,
     build_demo_signals,
@@ -15,7 +16,7 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
-from src.vision import VideoInspectionError, extract_evidence_frames, inspect_video
+from src.vision import OpenCVHOGPersonDetector, VideoInspectionError, extract_evidence_frames, inspect_video
 
 
 PAGES = [
@@ -170,49 +171,89 @@ def _render_geographic() -> None:
 
 
 def _render_video() -> None:
-    st.subheader("Offline uploaded-video inspection")
-    st.warning(
-        "Experimental visual analysis only: sampled-frame brightness and pixel changes are not safety-event "
-        "detections and never create alerts. No live streams are accessed."
+    st.subheader("Video Intelligence · CPU vision analysis")
+    st.info(
+        "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). The demo samples frames, "
+        "looks for pedestrian-like shapes with OpenCV HOG, and flags large visual changes. "
+        "These are review cues—not crime, violence, identity, or threat detection."
     )
-    uploaded = st.file_uploader("Upload a video for local offline inspection", type=["mp4", "avi", "mov", "mkv"])
+    uploaded = st.file_uploader(
+        "Upload video (maximum 32 MB)",
+        type=["mp4", "avi", "mov", "mkv"],
+        help="For reliable processing, use a short clip. Long clips are sampled rather than processed frame-by-frame.",
+    )
     if not uploaded:
-        st.info("Upload a short, explicitly authorized clip to inspect frame timestamps and visual summaries.")
+        st.caption("No live camera access. Only the video you explicitly upload is processed.")
         return
-    st.video(uploaded.getvalue())
-    if not st.button("Inspect uploaded clip offline"):
+    max_bytes = 32 * 1024 * 1024
+    if uploaded.size > max_bytes:
+        st.error(f"File is {uploaded.size / (1024 * 1024):.1f} MB. The maximum is 32 MB.")
         return
-
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=Path(uploaded.name).suffix or ".video", delete=False) as file:
-            file.write(uploaded.getvalue())
-            temporary_path = file.name
-        result = inspect_video(temporary_path, max_decoded_frames=5000, max_sampled_frames=100)
-        st.session_state.demo_video_result = result
-        st.json({
-            key: value for key, value in result.items()
-            if key not in {"observations", "sample_timestamps_seconds"}
-        })
-        if result["sample_timestamps_seconds"]:
-            st.caption("Sampled frame timestamps (seconds)")
-            st.write(", ".join(f"{time:.2f}" for time in result["sample_timestamps_seconds"][:20]))
-        for evidence in extract_evidence_frames(temporary_path, max_frames=3):
-            st.image(evidence["frame"], caption=f"Sample frame at {evidence['timestamp_seconds']:.2f}s")
-        if result["observations"]:
-            st.subheader("Experimental visual-change observations")
-            st.dataframe(pd.DataFrame(result["observations"]), use_container_width=True, hide_index=True)
-    except (OSError, VideoInspectionError, ValueError) as exc:
-        st.error(f"Could not inspect this uploaded video: {exc}")
-    finally:
-        if temporary_path and os.path.exists(temporary_path):
-            os.unlink(temporary_path)
+    st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
+    if st.button("Analyze video", type="primary"):
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=Path(uploaded.name).suffix or ".video", delete=False) as file:
+                file.write(uploaded.getbuffer())
+                temporary_path = file.name
+            with st.spinner("Sampling video frames and running CPU vision analysis..."):
+                result = inspect_video(
+                    temporary_path,
+                    max_decoded_frames=12000,
+                    max_sampled_frames=180,
+                    detector=OpenCVHOGPersonDetector(),
+                )
+                evidence = extract_evidence_frames(temporary_path, max_frames=4)
+            st.session_state.demo_video_result = result
+            st.success(
+                f"Analysis complete · {result['sampled_frames']} frames sampled · "
+                f"{result['event_count']} review flags"
+            )
+            cols = st.columns(4)
+            cols[0].metric("Duration", f"{result['duration_seconds']:.1f}s" if result["duration_seconds"] else "Unknown")
+            cols[1].metric("Resolution", f"{result['width']}×{result['height']}" if result["width"] and result["height"] else "Unknown")
+            cols[2].metric("Frames sampled", result["sampled_frames"])
+            cols[3].metric("Review flags", result["event_count"])
+            if result["events"]:
+                events = pd.DataFrame(result["events"])
+                events["timestamp"] = events["timestamp_seconds"].map(lambda value: f"{value:.2f}s")
+                st.subheader("Detected observations · human review required")
+                st.dataframe(
+                    events[["timestamp", "type", "confidence", "detector", "explanation"]],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                st.download_button(
+                    "Download video analysis report (CSV)",
+                    events.to_csv(index=False).encode("utf-8"),
+                    file_name="safeguard-video-review-flags.csv",
+                    mime="text/csv",
+                )
+            else:
+                st.success("No supported visual observations were flagged in the sampled frames.")
+            if evidence:
+                st.subheader("Evidence frames")
+                frame_cols = st.columns(min(2, len(evidence)))
+                for index, item in enumerate(evidence):
+                    with frame_cols[index % len(frame_cols)]:
+                        st.image(item["frame"], caption=f"Sample at {item['timestamp_seconds']:.2f}s")
+            if result["truncated"]:
+                st.warning("Processing limit reached: the full clip was not decoded. Try a shorter clip.")
+            st.caption(result["limitations"])
+            st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
+        except (OSError, VideoInspectionError, ValueError) as exc:
+            st.error(f"Could not analyze this video: {exc}")
+        finally:
+            if temporary_path and os.path.exists(temporary_path):
+                os.unlink(temporary_path)
+    if "demo_video_result" in st.session_state:
+        st.caption("The latest analysis remains available for this browser session.")
 
 
 def _render_incidents() -> None:
     incidents = st.session_state.demo_incidents
-    st.subheader("Synthetic incident records")
-    st.caption("Demo mode only displays and generates synthetic records; it cannot modify API/database records.")
+    st.subheader("Incident management · searchable records")
+    st.caption("The current records are synthetic demonstration data.")
     if st.button("Regenerate deterministic sample incidents and sensors"):
         st.session_state.demo_incidents = generate_demo_incidents()
         st.session_state.demo_sensors = generate_demo_sensor_readings()
@@ -223,20 +264,28 @@ def _render_incidents() -> None:
         st.session_state.pop("demo_metrics", None)
         st.session_state.pop("demo_holdout", None)
         st.rerun()
-    category = st.selectbox("Filter category", ["All", *sorted(incidents["category"].unique())])
     area = st.selectbox("Filter area", ["All", *sorted(incidents["area_id"].unique())])
-    visible = incidents
-    if category != "All":
-        visible = visible[visible["category"] == category]
-    if area != "All":
-        visible = visible[visible["area_id"] == area]
+    category = st.selectbox("Filter category", ["All", *sorted(incidents["category"].unique())])
+    timestamps = pd.to_datetime(incidents["timestamp"], utc=True)
+    min_date, max_date = timestamps.min().date(), timestamps.max().date()
+    date_range = st.date_input("Date range", value=(min_date, max_date), min_value=min_date, max_value=max_date)
+    start_date, end_date = (date_range[0], date_range[-1]) if isinstance(date_range, (tuple, list)) else (date_range, date_range)
+    visible = filter_incidents(
+        incidents, area_id=area, category=category, start_date=start_date, end_date=end_date
+    )
+    cols = st.columns(3)
+    cols[0].metric("Matching records", len(visible))
+    cols[1].metric("Areas", visible["area_id"].nunique() if not visible.empty else 0)
+    cols[2].metric("Categories", visible["category"].nunique() if not visible.empty else 0)
     st.dataframe(visible, use_container_width=True, hide_index=True)
     st.download_button(
-        "Download synthetic incident CSV",
-        incidents.to_csv(index=False).encode("utf-8"),
-        file_name="safeguard-synthetic-incidents.csv",
+        "Download filtered incident CSV",
+        visible.to_csv(index=False).encode("utf-8"),
+        file_name="safeguard-filtered-incidents.csv",
         mime="text/csv",
     )
+    with st.expander("Data quality and provenance report"):
+        st.json(incident_quality_report(incidents))
 
 
 def _render_alerts() -> None:

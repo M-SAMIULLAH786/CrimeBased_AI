@@ -1,0 +1,3 @@
+[server]
+maxUploadSize = 35
+enableXsrfProtection = true
