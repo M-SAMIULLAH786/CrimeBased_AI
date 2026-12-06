@@ -313,6 +313,7 @@ def inspect_video(
             "mean_normalized_frame_difference": float(np.mean(differences)) if differences else None,
             "max_normalized_frame_difference": float(np.max(differences)) if differences else None,
             "events": events,
+            "observations": events,
             "detector_status": detector.detector_id if detector is not None else "unavailable",
             "event_count": len(events),
             "safety_inference": "none",
