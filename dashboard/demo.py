@@ -21,7 +21,7 @@ from src.vision import (
     OpenCVHOGPersonDetector,
     VisionAPIError,
     VideoInspectionError,
-    analyze_video_with_gemini,
+    analyze_evidence_with_gemini,
     analyze_evidence_with_huggingface,
     extract_evidence_frames,
     inspect_video,
@@ -313,8 +313,9 @@ def _render_video() -> None:
     st.subheader("Video Intelligence · visual evidence review")
     st.info(
         "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). OpenCV performs the offline pass. "
-        "AI review tries Gemini on the complete uploaded clip first. If Gemini is unavailable, Hugging Face "
-        "reviews up to three sampled evidence frames. Results are fallible and require human review."
+        "Gemini 2.5 Flash reviews up to 8 sampled frames (at most about one frame per second). "
+        "If Gemini is unavailable, Hugging Face can review up to 3 frames when HF_TOKEN and HF_MODEL "
+        "are configured. Results are fallible and require human review."
     )
     uploaded = st.file_uploader(
         "Upload video (maximum 32 MB)",
@@ -331,10 +332,11 @@ def _render_video() -> None:
     st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
     gemini_key_available = bool(_get_gemini_api_key())
     hf_token_available = bool(_get_huggingface_token())
+    hf_model_available = bool(os.getenv("HF_MODEL", "").strip())
     use_ai_review = st.checkbox(
         "Enable AI visual review (Gemini primary, Hugging Face fallback)",
-        value=gemini_key_available or hf_token_available,
-        help="Gemini receives the complete uploaded video. If Gemini is unavailable, Hugging Face receives up to 3 sampled evidence frames. Configure GEMINI_API_KEY and/or HF_TOKEN in Streamlit Secrets. Provider data policies, quotas and charges apply.",
+        value=gemini_key_available or (hf_token_available and hf_model_available),
+        help="Gemini receives up to 8 sampled still frames, not the complete video. If Gemini is unavailable, Hugging Face receives up to 3 frames. Configure GEMINI_API_KEY; optionally configure HF_TOKEN and HF_MODEL. Free-tier quotas and provider data policies apply.",
     )
     if st.button("Analyze video", type="primary"):
         temporary_path = None
@@ -349,7 +351,7 @@ def _render_video() -> None:
                     max_sampled_frames=180,
                     detector=OpenCVHOGPersonDetector(),
                 )
-                evidence = extract_evidence_frames(temporary_path, max_frames=3)
+                evidence = extract_evidence_frames(temporary_path, max_frames=8, interval_seconds=1.0)
             st.session_state.demo_video_result = result
             st.session_state.demo_video_evidence = evidence
             st.session_state.pop("demo_video_ai_review", None)
@@ -357,16 +359,17 @@ def _render_video() -> None:
             if use_ai_review:
                 gemini_key = _get_gemini_api_key()
                 hf_token = _get_huggingface_token()
+                hf_model = os.getenv("HF_MODEL", "").strip()
                 gemini_error = None
                 if gemini_key:
                     try:
-                        with st.spinner("Trying Gemini full-video analysis..."):
-                            st.session_state.demo_video_ai_review = analyze_video_with_gemini(
-                                temporary_path,
+                        with st.spinner("Reviewing sampled frames with Gemini 2.5 Flash..."):
+                            st.session_state.demo_video_ai_review = analyze_evidence_with_gemini(
+                                evidence,
                                 api_key=gemini_key,
-                                model=os.getenv("SAFEGUARD_GEMINI_VIDEO_MODEL", "gemini-3.8-flash"),
+                                model=os.getenv("SAFEGUARD_GEMINI_FRAME_MODEL", "gemini-2.5-flash"),
                             )
-                        st.session_state.demo_video_ai_provider = "Gemini"
+                        st.session_state.demo_video_ai_provider = "Gemini 2.5 Flash"
                     except VisionAPIError as exc:
                         gemini_error = str(exc)
                         st.warning(f"Gemini unavailable: {gemini_error} Trying Hugging Face fallback...")
@@ -376,7 +379,7 @@ def _render_video() -> None:
                             st.session_state.demo_video_ai_review = analyze_evidence_with_huggingface(
                                 evidence,
                                 api_key=hf_token,
-                                model=os.getenv("SAFEGUARD_HF_VISION_MODEL", "Qwen/Qwen2.5-VL-3B-Instruct"),
+                                model=hf_model or None,
                             )
                         st.session_state.demo_video_ai_provider = "Hugging Face"
                     except VisionAPIError as hf_exc:
@@ -385,15 +388,23 @@ def _render_video() -> None:
                             f"Hugging Face: {hf_exc}"
                         )
                 elif st.session_state.get("demo_video_ai_provider") is None:
-                    if gemini_error:
+                    if gemini_error and hf_token and not hf_model:
+                        st.error(
+                            f"Gemini failed: {gemini_error} Hugging Face fallback also needs HF_MODEL. "
+                            "Set HF_MODEL to a vision model that has an enabled Inference Provider. "
+                            "Offline observations remain available."
+                        )
+                    elif gemini_error:
                         st.error(
                             f"Gemini failed and no Hugging Face fallback token is configured: {gemini_error} "
-                            "Add HF_TOKEN in Streamlit Secrets to enable fallback. Offline observations remain available."
+                            "Add HF_TOKEN and HF_MODEL only if you have a provider-supported model. "
+                            "Offline observations remain available."
                         )
                     else:
                         st.warning(
-                            "No AI provider key is configured. Add GEMINI_API_KEY and/or HF_TOKEN "
-                            "in Streamlit Secrets. Offline OpenCV observations are still available."
+                            "No AI provider key is configured. Add GEMINI_API_KEY in Streamlit Secrets. "
+                            "Optional Hugging Face fallback needs both HF_TOKEN and HF_MODEL. "
+                            "Offline OpenCV observations are still available."
                         )
             st.success(
                 f"Analysis complete · {result['sampled_frames']} frames sampled · "
@@ -469,9 +480,9 @@ def _render_video() -> None:
         st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
     if not _get_gemini_api_key() and not _get_huggingface_token():
         st.warning(
-            "AI review needs GEMINI_API_KEY and/or HF_TOKEN. Add one or both in "
-            "Streamlit Cloud → App settings → Secrets, then reboot the app. "
-            "Offline observations and evidence pictures work without these keys."
+            "AI review needs GEMINI_API_KEY. Optional Hugging Face fallback needs both HF_TOKEN "
+            "and HF_MODEL. Add them in Streamlit Cloud → App settings → Secrets, then reboot. "
+            "Offline observations and evidence pictures work without API keys."
         )
     if evidence:
         st.caption(
@@ -883,6 +894,8 @@ def _render_system_diagnostics() -> None:
         "alerts_in_session": int(len(st.session_state.demo_alerts)),
         "gemini_key_configured": bool(_get_gemini_api_key()),
         "huggingface_token_configured": bool(_get_huggingface_token()),
+        "huggingface_model_configured": bool(os.getenv("HF_MODEL", "").strip()),
+        "gemini_frame_model": os.getenv("SAFEGUARD_GEMINI_FRAME_MODEL", "gemini-2.5-flash"),
         "live_camera_dependency_available": any(row["dependency"] == "streamlit-webrtc" and row["status"] == "Available" for row in package_rows),
         "synthetic_demo_data": True,
     }
