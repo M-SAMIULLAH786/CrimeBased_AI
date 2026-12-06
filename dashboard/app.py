@@ -3,10 +3,27 @@ import os
 import pandas as pd
 import requests
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
+
+from dashboard.mode import demo_mode_enabled
 
 API_URL = os.getenv("SAFEGUARD_API_URL", "http://127.0.0.1:8000").rstrip("/")
 
 st.set_page_config(page_title="SafeGuard AI", page_icon="🛡️", layout="wide")
+
+demo_mode_setting = os.getenv("SAFEGUARD_DEMO_MODE")
+if demo_mode_setting is None:
+    try:
+        demo_mode_setting = st.secrets.get("SAFEGUARD_DEMO_MODE")
+    except StreamlitSecretNotFoundError:
+        demo_mode_setting = None
+
+if demo_mode_enabled(demo_mode_setting):
+    from dashboard.demo import render_demo
+
+    render_demo()
+    st.stop()
+
 st.title("SafeGuard AI")
 st.caption("Area-level public-safety analytics · Human-reviewed alerts · Local-first prototype")
 

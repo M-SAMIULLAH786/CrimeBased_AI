@@ -91,6 +91,8 @@ def generate_demo_sensor_readings(seed: int = 42, periods: int = 72) -> pd.DataF
 
 def build_demo_signals(incidents: pd.DataFrame, sensors: pd.DataFrame) -> list[dict]:
     signals = []
+    latest = incidents.sort_values("timestamp").iloc[-1]
+    latest_timestamp = pd.Timestamp(latest["timestamp"]).isoformat()
     for area_id in sorted(incidents["area_id"].unique()):
         signals.append({
             "area_id": area_id,
@@ -99,11 +101,11 @@ def build_demo_signals(incidents: pd.DataFrame, sensors: pd.DataFrame) -> list[d
             "confidence": None,
             "verified": False,
             "explanation": "Synthetic historical area-level counts; not evidence of a current event.",
-            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "observed_at": latest_timestamp,
+            "synthetic": True,
             "evidence": [],
         })
 
-    latest = incidents.sort_values("timestamp").iloc[-1]
     signals.append({
         "area_id": latest["area_id"],
         "event_category": str(latest["category"]),
@@ -112,6 +114,7 @@ def build_demo_signals(incidents: pd.DataFrame, sensors: pd.DataFrame) -> list[d
         "verified": False,
         "explanation": "Synthetic incident report generated for demonstration.",
         "observed_at": pd.Timestamp(latest["timestamp"]).isoformat(),
+        "synthetic": True,
         "evidence": [],
     })
 
@@ -130,6 +133,7 @@ def build_demo_signals(incidents: pd.DataFrame, sensors: pd.DataFrame) -> list[d
             "verified": False,
             "explanation": row["explanation"],
             "observed_at": pd.Timestamp(row["observed_at"]).isoformat(),
+            "synthetic": True,
             "evidence": [{"sensor_id": row["sensor_id"], "metric": row["metric"]}],
         })
     return signals
@@ -162,6 +166,7 @@ def fuse_demo_signals(signals: list[dict]) -> list[dict]:
             "status": "verified" if any(signal.get("verified") for signal in sources) else "pending_verification",
             "sources": list(dict.fromkeys(signal["source"] for signal in sources)),
             "source_signals": sources,
+            "synthetic": all(signal.get("synthetic", False) for signal in sources),
             "explanation": " ".join(dict.fromkeys(
                 [signal["explanation"] for signal in sources]
                 + [decision.reason for decision in decisions]

@@ -57,11 +57,9 @@ def _train_baseline() -> None:
     st.session_state.demo_holdout = holdout
 
 
-def _forecast_frame() -> pd.DataFrame:
-    model = st.session_state.get("demo_model")
-    if model is None:
-        return pd.DataFrame()
-    dates = pd.date_range(pd.Timestamp.now(tz="UTC").normalize(), periods=7, freq="D")
+def build_demo_forecasts(model, incidents: pd.DataFrame) -> pd.DataFrame:
+    last_incident = pd.to_datetime(incidents["timestamp"], utc=True).max().normalize()
+    dates = pd.date_range(last_incident + pd.Timedelta(days=1), periods=7, freq="D")
     rows = []
     for area_id, latitude, longitude in DEMO_AREAS:
         for date in dates:
@@ -74,6 +72,13 @@ def _forecast_frame() -> pd.DataFrame:
                 "synthetic": True,
             })
     return pd.DataFrame(rows)
+
+
+def _forecast_frame() -> pd.DataFrame:
+    model = st.session_state.get("demo_model")
+    if model is None:
+        return pd.DataFrame()
+    return build_demo_forecasts(model, st.session_state.demo_incidents)
 
 
 def _display_priority(priority: str) -> None:
@@ -129,6 +134,7 @@ def _render_dashboard() -> None:
             "priority": alert["priority"],
             "status": alert["status"],
             "sources": ", ".join(alert["sources"]),
+            "synthetic": alert["synthetic"],
         } for alert in open_alerts]), use_container_width=True, hide_index=True)
 
 
@@ -141,6 +147,7 @@ def _render_geographic() -> None:
         latitude=("latitude", "median"),
         longitude=("longitude", "median"),
     )
+    area_counts["synthetic"] = True
     st.map(area_counts.rename(columns={"latitude": "lat", "longitude": "lon"}), size="incident_count")
     st.dataframe(area_counts, use_container_width=True, hide_index=True)
     forecast = _forecast_frame()
@@ -383,3 +390,8 @@ def render_demo() -> None:
         "Settings and Security": _render_settings,
     }
     renderers[page]()
+
+
+if __name__ == "__main__":
+    st.set_page_config(page_title="SafeGuard AI Demo", page_icon="🛡️", layout="wide")
+    render_demo()
