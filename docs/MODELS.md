@@ -21,7 +21,7 @@ Metrics are only descriptive of the supplied dataset. No real dataset has been s
 
 ## Vision
 
-No object/action/event model is installed or evaluated. The offline OpenCV fallback samples at most 300 frames (and decodes at most the configured frame limit) and reports normalized pixel differences between sampled grayscale frames. The camera-associated route accepts an operator-uploaded clip only, stores a motion-summary record, and never opens its configured stream URL. Empty `events` means no event detector ran; it does not mean “the scene is safe.” Motion values are not interpreted as confidence, risk, or safety events and never create alerts.
+No object/action/event model is installed or evaluated. The offline OpenCV fallback samples at most 300 frames (and decodes at most the configured frame limit), reports normalized pixel differences between sampled grayscale frames, and exposes video metadata and sample timestamps. A `VideoEventDetector` interface accepts explicit event-specific model results in a separate path; frame differences alone never populate `events`. The camera-associated route accepts an operator-uploaded clip only, stores a motion-summary record, and never opens its configured stream URL. Empty `events` means no event detector ran; it does not mean “the scene is safe.” Neither visual changes nor detector observations automatically create alerts.
 
 ## Sensors and fusion
 

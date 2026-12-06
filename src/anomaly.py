@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 
 
 DEFAULT_THRESHOLDS = {
@@ -18,12 +19,14 @@ class AnomalyResult:
     explanation: str
 
 
-def detect_anomaly(metric: str, value: float, thresholds: dict[str, float] | None = None) -> AnomalyResult:
+def detect_anomaly(metric: str, value: float | None, thresholds: dict[str, float] | None = None) -> AnomalyResult:
     limits = {**DEFAULT_THRESHOLDS, **(thresholds or {})}
     key = metric.strip().lower()
     threshold = limits.get(key)
     if threshold is None:
         return AnomalyResult(False, False, 0.0, "No configured safety threshold for this metric.")
+    if value is None or not math.isfinite(value):
+        return AnomalyResult(True, False, 1.0, "Missing or invalid sensor reading; verify the sensor before interpreting it.")
     if value < 0:
         return AnomalyResult(True, False, 1.0, "Negative reading is outside the configured valid range.")
     anomaly = value >= threshold if key != "lighting_lux" else value <= threshold

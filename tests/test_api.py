@@ -3,8 +3,18 @@ import os
 from sqlalchemy import select
 
 
+import os
+
+from sqlalchemy import select
+
+
 def test_health_and_authentication_required(client):
     assert client.get("/api/health").json()["status"] == "ok"
+    assert client.get("/api/dashboard").status_code == 401
+
+
+def test_demo_setting_does_not_disable_api_authentication(client, monkeypatch):
+    monkeypatch.setenv("SAFEGUARD_DEMO_MODE", "true")
     assert client.get("/api/dashboard").status_code == 401
 
 

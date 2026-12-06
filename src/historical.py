@@ -12,6 +12,7 @@ from sklearn.metrics import (
     f1_score,
     mean_absolute_error,
     mean_squared_error,
+    mean_poisson_deviance,
     precision_score,
     recall_score,
 )
@@ -32,10 +33,11 @@ def _feature_transformer() -> ColumnTransformer:
 
 
 def _regression_metrics(actual, predicted) -> dict:
-    predicted = np.asarray(predicted).clip(min=0)
+    predicted = np.asarray(predicted).clip(min=1e-9)
     return {
         "mae": float(mean_absolute_error(actual, predicted)),
         "rmse": float(mean_squared_error(actual, predicted) ** 0.5),
+        "mean_poisson_deviance": float(mean_poisson_deviance(actual, predicted)),
         "test_records": int(len(actual)),
     }
 
@@ -50,6 +52,10 @@ def load_incidents(path: str | Path) -> pd.DataFrame:
     data["longitude"] = pd.to_numeric(data["longitude"], errors="coerce")
     data["area_id"] = data["area_id"].astype("string").str.strip()
     data = data.dropna(subset=["timestamp", "latitude", "longitude", "area_id"])
+    data = data[data["area_id"].ne("")]
+    if "category" in data.columns:
+        data["category"] = data["category"].astype("string").str.strip().str.lower()
+        data.loc[data["category"].isna() | data["category"].eq(""), "category"] = "unknown"
     if "synthetic" in data.columns:
         data["synthetic"] = data["synthetic"].fillna(False).astype(str).str.strip().str.lower().isin(
             {"true", "1", "yes", "synthetic"}
@@ -208,6 +214,16 @@ def save_model(model: Pipeline, output_dir: str | Path, metrics: dict) -> None:
     joblib.dump(model, destination / "poisson_area_model.joblib")
     with (destination / "evaluation.json").open("w", encoding="utf-8") as file:
         json.dump(metrics, file, indent=2)
+
+
+def load_model(model_path: str | Path) -> Pipeline:
+    path = Path(model_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Trained model does not exist: {path}")
+    model = joblib.load(path)
+    if not isinstance(model, Pipeline):
+        raise ValueError("Saved historical model has an unexpected format.")
+    return model
 
 
 def predict_area(model: Pipeline, area_id: str, forecast_for) -> float:
