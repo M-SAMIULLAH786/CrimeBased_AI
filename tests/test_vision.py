@@ -75,3 +75,29 @@ def test_gemini_parser_keeps_event_priority_separate_from_people_and_sanitizes_i
     assert rows[0]["visible_items"] == ["vehicle", "road"]
     assert rows[0]["human_review_required"] is True
     assert "person" not in rows[0]
+
+
+
+def test_evidence_sampling_can_take_one_frame_per_second(tmp_path):
+    path = tmp_path / "interval.avi"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 5, (32, 32))
+    if not writer.isOpened():
+        pytest.skip("MJPG video encoding is unavailable in this environment.")
+    for value in range(20):
+        writer.write(np.full((32, 32, 3), value, dtype=np.uint8))
+    writer.release()
+
+    evidence = extract_evidence_frames(path, max_frames=8, interval_seconds=1.0)
+
+    assert [round(frame["timestamp_seconds"], 2) for frame in evidence] == [0.0, 1.0, 2.0, 3.0]
+
+
+def test_huggingface_fallback_requires_explicit_provider_supported_model():
+    from src.vision import VisionAPIError, analyze_evidence_with_huggingface
+
+    with pytest.raises(VisionAPIError, match="Set HF_MODEL"):
+        analyze_evidence_with_huggingface(
+            [{"timestamp_seconds": 0.0, "frame": np.zeros((8, 8, 3), dtype=np.uint8)}],
+            api_key="test-token",
+            model=None,
+        )
