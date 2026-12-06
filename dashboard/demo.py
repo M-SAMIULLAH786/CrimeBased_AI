@@ -16,13 +16,15 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
-from src.vision import (
-    OpenCVHOGPersonDetector,
-    VideoInspectionError,
-    analyze_evidence_with_gemini,
-    extract_evidence_frames,
-    inspect_video,
-)
+from src.vision import OpenCVHOGPersonDetector, VideoInspectionError, inspect_video
+
+# Gemini review and evidence-frame extraction are optional capabilities. Keep
+# the dashboard importable if an older deployment has not picked up these helpers.
+try:
+    from src.vision import analyze_evidence_with_gemini, extract_evidence_frames
+except ImportError:
+    analyze_evidence_with_gemini = None
+    extract_evidence_frames = None
 
 
 PAGES = [
@@ -226,13 +228,15 @@ def _render_video() -> None:
                     max_sampled_frames=180,
                     detector=OpenCVHOGPersonDetector(),
                 )
-                evidence = extract_evidence_frames(temporary_path, max_frames=4)
+                evidence = extract_evidence_frames(temporary_path, max_frames=4) if extract_evidence_frames else []
             st.session_state.demo_video_result = result
             st.session_state.demo_video_evidence = evidence
             st.session_state.pop("demo_video_ai_review", None)
             if use_ai_review:
                 api_key = _get_vision_api_key()
-                if not api_key:
+                if analyze_evidence_with_gemini is None or extract_evidence_frames is None:
+                    st.warning("AI visual review is unavailable in this deployment version. Offline analysis remains available.")
+                elif not api_key:
                     st.warning("Gemini key not configured. Add GEMINI_API_KEY in Streamlit Secrets to enable AI visual review.")
                 else:
                     with st.spinner("Sending up to four evidence frames for visual review..."):
