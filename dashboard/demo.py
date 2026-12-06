@@ -265,7 +265,7 @@ def _render_video() -> None:
                             st.session_state.demo_video_ai_review = analyze_evidence_with_huggingface(
                                 evidence,
                                 api_key=hf_token,
-                                model=os.getenv("SAFEGUARD_HF_VISION_MODEL", "Qwen/Qwen2.5-VL-7B-Instruct"),
+                                model=os.getenv("SAFEGUARD_HF_VISION_MODEL", "Qwen/Qwen2.5-VL-3B-Instruct"),
                             )
                         st.session_state.demo_video_ai_provider = "Hugging Face"
                     except VisionAPIError as hf_exc:
