@@ -39,6 +39,7 @@ PAGES = [
     "AI Model Center",
     "Settings and Security",
     "Operations & Reports",
+    "Scenario Lab",
 ]
 
 
@@ -776,6 +777,79 @@ def _render_operations_reports() -> None:
         mime="text/csv",
     )
 
+
+
+def _render_scenario_lab() -> None:
+    """Interactive what-if analysis using historical synthetic area counts only."""
+    from src.scenario import build_scenario_comparison
+
+    incidents = st.session_state.demo_incidents.copy()
+    st.subheader("Scenario Lab · what-if planning")
+    st.warning(
+        "This is a transparent what-if calculator over synthetic demo records, not a forecast, "
+        "crime prediction, or operational recommendation. Change assumptions to explore how "
+        "reported event volume would change mathematically."
+    )
+    areas = sorted(incidents["area_id"].dropna().unique().tolist())
+    if not areas:
+        st.info("No area data is available in this demo session.")
+        return
+    left, middle, right = st.columns(3)
+    with left:
+        area = st.selectbox("Area to explore", areas, key="scenario_area")
+    with middle:
+        lookback_days = st.selectbox("Historical baseline window", [7, 14, 30], index=1)
+    with right:
+        change_pct = st.slider("Hypothetical change in reported volume", -50, 200, 25, 5, format="%d%%")
+
+    result = build_scenario_comparison(
+        incidents, area_id=area, lookback_days=lookback_days,
+        change_pct=change_pct, projection_days=7,
+    )
+    metrics = st.columns(4)
+    metrics[0].metric("Baseline records", result["baseline_records"])
+    metrics[1].metric("Baseline daily average", f"{result['baseline_daily_average']:.2f}")
+    metrics[2].metric("Scenario daily average", f"{result['scenario_daily_average']:.2f}")
+    metrics[3].metric("7-day scenario total", f"{result['scenario_total']:.1f}", delta=f"{result['change_pct']:+.0f}% vs baseline")
+
+    st.markdown("**Baseline versus hypothetical scenario**")
+    chart = pd.DataFrame({
+        "Baseline average": [result["baseline_daily_average"]] * 7,
+        "Scenario assumption": [result["scenario_daily_average"]] * 7,
+    }, index=[f"Day {day}" for day in range(1, 8)])
+    st.line_chart(chart)
+    st.dataframe(pd.DataFrame([{
+        "area": area,
+        "baseline_window_days": lookback_days,
+        "baseline_records": result["baseline_records"],
+        "baseline_daily_average": result["baseline_daily_average"],
+        "assumed_change_pct": change_pct,
+        "scenario_daily_average": result["scenario_daily_average"],
+        "scenario_7_day_total": result["scenario_total"],
+        "data_type": "synthetic",
+    }]), use_container_width=True, hide_index=True)
+
+    st.markdown("**Historical category mix for the selected area**")
+    area_rows = incidents[incidents["area_id"] == area].copy()
+    category_counts = area_rows.groupby("category").size().sort_values(ascending=False)
+    if category_counts.empty:
+        st.info("No category records are available for this area.")
+    else:
+        st.bar_chart(category_counts.rename("synthetic records"))
+    st.download_button(
+        "Download scenario assumptions (JSON)",
+        json.dumps({"synthetic": True, "area_id": area, **result,
+                    "assumptions": {"lookback_days": lookback_days, "change_pct": change_pct}}, indent=2),
+        file_name="safeguard-what-if-scenario.json",
+        mime="application/json",
+    )
+    st.caption(
+        "The scenario applies a user-selected percentage to the historical daily average. "
+        "It does not account for causality, reporting bias, population exposure, interventions, "
+        "or real-world conditions. No individual-level outputs are generated."
+    )
+
+
 def render_demo() -> None:
     _initialize_demo_data()
     st.title("SafeGuard AI · Demonstration")
@@ -797,6 +871,7 @@ def render_demo() -> None:
         "AI Model Center": _render_model_center,
         "Settings and Security": _render_settings,
         "Operations & Reports": _render_operations_reports,
+        "Scenario Lab": _render_scenario_lab,
     }
     renderers[page]()
 
