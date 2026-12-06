@@ -16,7 +16,7 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
-from src.vision import OpenCVHOGPersonDetector, VideoInspectionError, extract_evidence_frames, inspect_video
+from src.vision import (\n    OpenCVHOGPersonDetector, VideoInspectionError, VisionAPIError,\n    analyze_evidence_with_gemini, extract_evidence_frames, inspect_video,\n)
 
 
 PAGES = [
@@ -170,12 +170,24 @@ def _render_geographic() -> None:
     st.caption("Forecasts estimate daily counts by area only; they do not predict individuals or confirm events.")
 
 
+def _get_vision_api_key() -> str | None:
+    """Read an optional provider key from server environment or Streamlit Secrets."""
+    key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if key:
+        return key.strip()
+    try:
+        return str(st.secrets.get("GEMINI_API_KEY", "") or st.secrets.get("GOOGLE_API_KEY", "")).strip() or None
+    except (FileNotFoundError, KeyError, AttributeError):
+        return None
+
+
 def _render_video() -> None:
-    st.subheader("Video Intelligence · CPU vision analysis")
+    st.subheader("Video Intelligence · visual evidence review")
     st.info(
-        "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). The demo samples frames, "
-        "looks for pedestrian-like shapes with OpenCV HOG, and flags large visual changes. "
-        "These are review cues—not crime, violence, identity, or threat detection."
+        "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). The offline pass samples frames, "
+        "checks pedestrian-like shapes and large visual changes. An optional Gemini vision review can "
+        "describe visible safety events in up to four evidence frames. These are review cues, not proof "
+        "of a crime, a person's intent, identity, or dangerousness."
     )
     uploaded = st.file_uploader(
         "Upload video (maximum 32 MB)",
@@ -190,6 +202,11 @@ def _render_video() -> None:
         st.error(f"File is {uploaded.size / (1024 * 1024):.1f} MB. The maximum is 32 MB.")
         return
     st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
+    use_ai_review = st.checkbox(
+        "Also run AI visual review on up to 4 evidence frames (external Gemini API call)",
+        value=False,
+        help="Requires GEMINI_API_KEY in Streamlit Secrets. Provider quotas or charges may apply.",
+    )
     if st.button("Analyze video", type="primary"):
         temporary_path = None
         try:
@@ -205,49 +222,86 @@ def _render_video() -> None:
                 )
                 evidence = extract_evidence_frames(temporary_path, max_frames=4)
             st.session_state.demo_video_result = result
+            st.session_state.demo_video_evidence = evidence
+            st.session_state.pop("demo_video_ai_review", None)
+            if use_ai_review:
+                api_key = _get_vision_api_key()
+                if not api_key:
+                    st.warning("Gemini key not configured. Add GEMINI_API_KEY in Streamlit Secrets to enable AI visual review.")
+                else:
+                    with st.spinner("Sending up to four evidence frames for visual review..."):
+                        st.session_state.demo_video_ai_review = analyze_evidence_with_gemini(
+                            evidence,
+                            api_key=api_key,
+                            model=os.getenv("SAFEGUARD_VISION_MODEL", "gemini-3.8-flash"),
+                        )
             st.success(
                 f"Analysis complete · {result['sampled_frames']} frames sampled · "
-                f"{result['event_count']} review flags"
+                f"{result['event_count']} offline review flags"
             )
-            cols = st.columns(4)
-            cols[0].metric("Duration", f"{result['duration_seconds']:.1f}s" if result["duration_seconds"] else "Unknown")
-            cols[1].metric("Resolution", f"{result['width']}×{result['height']}" if result["width"] and result["height"] else "Unknown")
-            cols[2].metric("Frames sampled", result["sampled_frames"])
-            cols[3].metric("Review flags", result["event_count"])
-            if result["events"]:
-                events = pd.DataFrame(result["events"])
-                events["timestamp"] = events["timestamp_seconds"].map(lambda value: f"{value:.2f}s")
-                st.subheader("Detected observations · human review required")
-                st.dataframe(
-                    events[["timestamp", "type", "confidence", "detector", "explanation"]],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-                st.download_button(
-                    "Download video analysis report (CSV)",
-                    events.to_csv(index=False).encode("utf-8"),
-                    file_name="safeguard-video-review-flags.csv",
-                    mime="text/csv",
-                )
-            else:
-                st.success("No supported visual observations were flagged in the sampled frames.")
-            if evidence:
-                st.subheader("Evidence frames")
-                frame_cols = st.columns(min(2, len(evidence)))
-                for index, item in enumerate(evidence):
-                    with frame_cols[index % len(frame_cols)]:
-                        st.image(item["frame"], caption=f"Sample at {item['timestamp_seconds']:.2f}s")
-            if result["truncated"]:
-                st.warning("Processing limit reached: the full clip was not decoded. Try a shorter clip.")
-            st.caption(result["limitations"])
-            st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
-        except (OSError, VideoInspectionError, ValueError) as exc:
-            st.error(f"Could not analyze this video: {exc}")
+        except (OSError, VideoInspectionError, VisionAPIError, ValueError) as exc:
+            st.error(f"Could not complete video analysis: {exc}")
         finally:
             if temporary_path and os.path.exists(temporary_path):
                 os.unlink(temporary_path)
-    if "demo_video_result" in st.session_state:
-        st.caption("The latest analysis remains available for this browser session.")
+
+    result = st.session_state.get("demo_video_result")
+    evidence = st.session_state.get("demo_video_evidence", [])
+    if result:
+        cols = st.columns(4)
+        cols[0].metric("Duration", f"{result['duration_seconds']:.1f}s" if result["duration_seconds"] else "Unknown")
+        cols[1].metric("Resolution", f"{result['width']}×{result['height']}" if result["width"] and result["height"] else "Unknown")
+        cols[2].metric("Frames sampled", result["sampled_frames"])
+        cols[3].metric("Offline flags", result["event_count"])
+        if result["events"]:
+            events = pd.DataFrame(result["events"])
+            events["timestamp"] = events["timestamp_seconds"].map(lambda value: f"{value:.2f}s")
+            st.subheader("Offline observations · human review required")
+            st.dataframe(
+                events[["timestamp", "type", "confidence", "detector", "explanation"]],
+                use_container_width=True,
+                hide_index=True,
+            )
+            st.download_button(
+                "Download offline video report (CSV)",
+                events.to_csv(index=False).encode("utf-8"),
+                file_name="safeguard-video-review-flags.csv",
+                mime="text/csv",
+            )
+        else:
+            st.success("No supported offline visual observations were flagged in the sampled frames.")
+
+        if evidence:
+            st.subheader("Evidence pictures")
+            frame_cols = st.columns(min(2, len(evidence)))
+            for index, item in enumerate(evidence):
+                with frame_cols[index % len(frame_cols)]:
+                    st.image(item["frame"], caption=f"Original evidence · {item['timestamp_seconds']:.2f}s")
+        ai_rows = st.session_state.get("demo_video_ai_review")
+        if ai_rows is not None:
+            st.subheader("AI visual review · not a verified incident")
+            if not ai_rows:
+                st.info("The vision model did not return frame observations.")
+            for row in ai_rows:
+                priority = row["review_priority"].upper()
+                st.markdown(f"**{row['timestamp_seconds']:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} review priority**")
+                st.write(row["description"])
+                st.caption(
+                    f"Model estimate: {row['confidence_uncalibrated']:.2f} (uncalibrated) · "
+                    "Human verification required"
+                )
+            st.download_button(
+                "Download AI visual review (JSON)",
+                json.dumps(ai_rows, indent=2).encode("utf-8"),
+                file_name="safeguard-ai-visual-review.json",
+                mime="application/json",
+            )
+        if result["truncated"]:
+            st.warning("Processing limit reached: the full clip was not decoded. Try a shorter clip.")
+        st.caption(result["limitations"])
+        st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
+    if not _get_vision_api_key():
+        st.caption("Optional AI visual review is currently off: no Gemini API key was found. Offline analysis remains available.")
 
 
 def _render_incidents() -> None:
