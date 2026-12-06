@@ -18,6 +18,7 @@ from src.demo import (
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
 from src.vision import (
     OpenCVHOGPersonDetector,
+    VisionAPIError,
     VideoInspectionError,
     analyze_video_with_gemini,
     analyze_evidence_with_huggingface,
