@@ -40,6 +40,7 @@ PAGES = [
     "Settings and Security",
     "Operations & Reports",
     "Scenario Lab",
+    "System Diagnostics",
 ]
 
 
@@ -850,6 +851,63 @@ def _render_scenario_lab() -> None:
     )
 
 
+
+
+def _render_system_diagnostics() -> None:
+    """Show runtime, dependency, and synthetic-data health without exposing secrets."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    st.subheader("System Diagnostics · runtime and data quality")
+    st.caption("Read-only diagnostics for this Streamlit demo session. No secrets or API-key values are displayed.")
+    packages = ["streamlit", "pandas", "numpy", "opencv-python-headless", "streamlit-webrtc", "scikit-learn", "xgboost-cpu"]
+    package_rows = []
+    for package in packages:
+        try:
+            installed = version(package)
+            status = "Available"
+        except PackageNotFoundError:
+            installed = "Not installed"
+            status = "Unavailable"
+        package_rows.append({"dependency": package, "version": installed, "status": status})
+    st.markdown("**Runtime dependencies**")
+    st.dataframe(pd.DataFrame(package_rows), use_container_width=True, hide_index=True)
+
+    incidents = st.session_state.demo_incidents
+    sensors = st.session_state.demo_sensors
+    quality = incident_quality_report(incidents)
+    sensor_missing = int(sensors.isna().sum().sum()) if not sensors.empty else 0
+    diagnostics = {
+        "incident_quality": quality,
+        "sensor_rows": int(len(sensors)),
+        "sensor_missing_cells": sensor_missing,
+        "alerts_in_session": int(len(st.session_state.demo_alerts)),
+        "gemini_key_configured": bool(_get_gemini_api_key()),
+        "huggingface_token_configured": bool(_get_huggingface_token()),
+        "live_camera_dependency_available": any(row["dependency"] == "streamlit-webrtc" and row["status"] == "Available" for row in package_rows),
+        "synthetic_demo_data": True,
+    }
+    cols = st.columns(4)
+    cols[0].metric("Incident rows", quality["rows"])
+    cols[1].metric("Missing timestamps", quality["missing_timestamps"] if quality["missing_timestamps"] is not None else "N/A")
+    cols[2].metric("Invalid coordinates", quality["invalid_coordinates"] if quality["invalid_coordinates"] is not None else "N/A")
+    cols[3].metric("Sensor missing cells", sensor_missing)
+    if quality["missing_columns"]:
+        st.error("Incident schema is missing required fields: " + ", ".join(quality["missing_columns"]))
+    elif quality["missing_timestamps"] or quality["invalid_coordinates"]:
+        st.warning("Data quality checks found records that should be reviewed.")
+    else:
+        st.success("Basic incident schema, timestamp, and coordinate checks passed for the current synthetic dataset.")
+    st.markdown("**Configuration status**")
+    st.json({key: value for key, value in diagnostics.items() if key not in {"incident_quality"}})
+    st.download_button(
+        "Download diagnostics report (JSON)",
+        json.dumps(diagnostics, indent=2, default=str),
+        file_name="safeguard-system-diagnostics.json",
+        mime="application/json",
+    )
+    st.caption("A configured provider key only indicates that a value exists; it does not verify network access, quota, model availability, or successful inference.")
+
+
 def render_demo() -> None:
     _initialize_demo_data()
     st.title("SafeGuard AI · Demonstration")
@@ -872,6 +930,7 @@ def render_demo() -> None:
         "Settings and Security": _render_settings,
         "Operations & Reports": _render_operations_reports,
         "Scenario Lab": _render_scenario_lab,
+        "System Diagnostics": _render_system_diagnostics,
     }
     renderers[page]()
 
