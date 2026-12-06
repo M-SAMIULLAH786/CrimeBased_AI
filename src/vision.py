@@ -69,10 +69,17 @@ class OpenCVHOGPersonDetector:
         return [EventDetection(kind, score, description)]
 
 
-def extract_evidence_frames(path: str | Path, *, max_frames: int = 4) -> list[dict]:
-    """Extract evenly spaced RGB evidence frames with source timestamps."""
+def extract_evidence_frames(
+    path: str | Path,
+    *,
+    max_frames: int = 4,
+    interval_seconds: float | None = None,
+) -> list[dict]:
+    """Extract RGB evidence frames, evenly spaced or at a bounded time interval."""
     if max_frames < 1:
         raise ValueError("Evidence frame limit must be positive.")
+    if interval_seconds is not None and interval_seconds <= 0:
+        raise ValueError("Evidence interval must be positive.")
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
         capture.release()
@@ -82,9 +89,13 @@ def extract_evidence_frames(path: str | Path, *, max_frames: int = 4) -> list[di
         fps = float(capture.get(cv2.CAP_PROP_FPS))
         if frame_count <= 0:
             return []
-        indices = np.linspace(0, frame_count - 1, num=min(max_frames, frame_count), dtype=int)
+        if interval_seconds is not None and math.isfinite(fps) and fps > 0:
+            step = max(1, int(round(fps * interval_seconds)))
+            indices = list(range(0, frame_count, step))[:max_frames]
+        else:
+            indices = np.linspace(0, frame_count - 1, num=min(max_frames, frame_count), dtype=int).tolist()
         evidence = []
-        for index in sorted(set(indices.tolist())):
+        for index in sorted(set(int(value) for value in indices)):
             capture.set(cv2.CAP_PROP_POS_FRAMES, index)
             ok, frame = capture.read()
             if not ok:
@@ -282,7 +293,7 @@ def analyze_evidence_with_gemini(
     evidence: list[dict],
     *,
     api_key: str,
-    model: str = "gemini-3.8-flash",
+    model: str = "gemini-2.5-flash",
     timeout_seconds: int = 60,
 ) -> list[dict]:
     """Optionally describe a few uploaded-video frames with Gemini; never infer identity or guilt."""
@@ -326,25 +337,50 @@ def analyze_evidence_with_gemini(
         parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(encoded.tobytes()).decode("ascii")}})
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    try:
-        response = requests.post(
-            url,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json={
-                "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "maxOutputTokens": 1200,
-                    "responseMimeType": "application/json",
-                },
-            },
-            timeout=timeout_seconds,
+    payload = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 1200,
+            "responseMimeType": "application/json",
+        },
+    }
+    retryable_statuses = {429, 500, 502, 503, 504}
+    response = None
+    for attempt in range(5):
+        try:
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout_seconds,
+            )
+        except requests.RequestException as exc:
+            if attempt == 4:
+                raise VisionAPIError(
+                    "Could not reach Gemini after 5 attempts. Offline OpenCV observations remain available."
+                ) from exc
+            time.sleep(2 ** (attempt + 1))
+            continue
+        if response.status_code == 200:
+            break
+        if response.status_code not in retryable_statuses:
+            raise VisionAPIError(
+                f"Gemini frame review failed (HTTP {response.status_code}). Check API key and model access."
+            )
+        if attempt < 4:
+            retry_after = response.headers.get("Retry-After", "")
+            try:
+                wait_seconds = min(30, max(1, int(float(retry_after))))
+            except (TypeError, ValueError):
+                wait_seconds = 2 ** (attempt + 1)
+            time.sleep(wait_seconds)
+    if response is None or response.status_code != 200:
+        status = response.status_code if response is not None else "unknown"
+        raise VisionAPIError(
+            f"Gemini frame review is unavailable (HTTP {status}) after 5 attempts. "
+            "Quota limits may still apply; try later or use the configured fallback."
         )
-    except requests.RequestException as exc:
-        raise VisionAPIError("Could not reach the vision provider. Offline video analysis is still available.") from exc
-    if response.status_code != 200:
-        # Do not echo provider response bodies; they can contain request metadata.
-        raise VisionAPIError(f"Vision provider returned HTTP {response.status_code}. Check API access/quota and try again.")
     try:
         body = response.json()
         text = body["candidates"][0]["content"]["parts"][0]["text"]
@@ -359,7 +395,7 @@ def analyze_evidence_with_huggingface(
     evidence: list[dict],
     *,
     api_key: str,
-    model: str = "Qwen/Qwen2.5-VL-3B-Instruct",
+    model: str | None = None,
     timeout_seconds: int = 90,
 ) -> list[dict]:
     """Review sampled video frames with a Hugging Face vision-language model."""
@@ -367,6 +403,12 @@ def analyze_evidence_with_huggingface(
         raise VisionAPIError("Hugging Face token is not configured.")
     if not evidence:
         return []
+    if not model or not model.strip():
+        raise VisionAPIError(
+            "Hugging Face fallback is not configured. Set HF_MODEL to a vision model "
+            "that currently lists an enabled Inference Provider on its Hugging Face model page."
+        )
+    model = model.strip()
     evidence = evidence[:3]
     prompt = (
         "Review these ordered still frames from one user-uploaded video. Each frame has an original "
