@@ -354,6 +354,90 @@ def analyze_evidence_with_gemini(
 
 
 
+
+def analyze_evidence_with_huggingface(
+    evidence: list[dict],
+    *,
+    api_key: str,
+    model: str = "Qwen/Qwen2.5-VL-7B-Instruct",
+    timeout_seconds: int = 90,
+) -> list[dict]:
+    """Review sampled video frames with a Hugging Face vision-language model."""
+    if not api_key or not api_key.strip():
+        raise VisionAPIError("Hugging Face token is not configured.")
+    if not evidence:
+        return []
+    evidence = evidence[:3]
+    prompt = (
+        "Review these ordered still frames from one user-uploaded video. Each frame has an original "
+        "video timestamp supplied by the application. Describe only directly visible, observable "
+        "safety-relevant events. A still frame cannot prove motion; use uncertain when context is "
+        "insufficient. Only use these event_type values: "
+        + ", ".join(sorted(VISION_EVENT_TYPES)) + ". "
+        "For each frame return frame_index (0-based), event_type, review_priority (low, medium, high), "
+        "confidence (0 to 1, uncalibrated estimate), a short factual description, and visible_items "
+        "(up to 8 neutral object or scene descriptions). Never identify people or infer identity, age, "
+        "ethnicity, emotion, intent, guilt, criminality, or dangerousness. Never label a person suspicious "
+        "or assign a person-level risk score. Priority applies only to an observable event and requires "
+        "human review. If no safety event is clear, use no_clear_safety_event or uncertain and low priority. "
+        'Return JSON only: {"frames":[{"frame_index":0,"event_type":"uncertain",'
+        '"review_priority":"low","confidence":0.0,"description":"...","visible_items":["road"]}]}'
+    )
+    content = [{"type": "text", "text": prompt}]
+    for index, item in enumerate(evidence):
+        frame = np.asarray(item["frame"])
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise VisionAPIError("An evidence frame has an unsupported image format.")
+        ok, encoded = cv2.imencode(
+            ".jpg", cv2.cvtColor(frame, cv2.COLOR_RGB2BGR),
+            [cv2.IMWRITE_JPEG_QUALITY, 78],
+        )
+        if not ok:
+            raise VisionAPIError("Could not encode an evidence frame for Hugging Face review.")
+        image_data = base64.b64encode(encoded.tobytes()).decode("ascii")
+        content.append({
+            "type": "text",
+            "text": f"Frame {index}; original video timestamp {float(item['timestamp_seconds']):.2f} seconds.",
+        })
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{image_data}"},
+        })
+    try:
+        response = requests.post(
+            "https://router.huggingface.co/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {api_key.strip()}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": content}],
+                "temperature": 0.1,
+                "max_tokens": 1600,
+                "response_format": {"type": "json_object"},
+            },
+            timeout=timeout_seconds,
+        )
+    except requests.RequestException as exc:
+        raise VisionAPIError("Could not reach Hugging Face for visual review.") from exc
+    if response.status_code != 200:
+        raise VisionAPIError(
+            f"Hugging Face visual review failed (HTTP {response.status_code}). "
+            "Check HF_TOKEN, model/provider availability, and account limits."
+        )
+    try:
+        body = response.json()
+        output = body["choices"][0]["message"]["content"]
+        if isinstance(output, list):
+            output = "".join(
+                part.get("text", "") for part in output if isinstance(part, dict)
+            )
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise VisionAPIError("Hugging Face returned an empty or unsupported response.") from exc
+    return _parse_vision_json(str(output), evidence, model_name=model)
+
+
 def analyze_video_with_gemini(
     path: str | Path,
     *,
