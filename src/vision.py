@@ -112,7 +112,7 @@ VISION_EVENT_TYPES = {
 REVIEW_PRIORITIES = {"low", "medium", "high"}
 
 
-def _parse_vision_json(text: str, evidence: list[dict]) -> list[dict]:
+def _parse_vision_json(text: str, evidence: list[dict], *, model_name: str = "gemini-vision") -> list[dict]:
     """Validate model output against a small allow-list; model scores remain uncalibrated."""
     candidate = text.strip()
     if candidate.startswith("```"):
@@ -166,10 +166,116 @@ def _parse_vision_json(text: str, evidence: list[dict]) -> list[dict]:
             "description": description,
             "visible_items": visible_items,
             "hazard_review_level": priority,
-            "model": "gemini-vision",
+            "model": model_name,
             "human_review_required": True,
         })
     return results
+
+
+def analyze_evidence_with_groq(
+    evidence: list[dict],
+    *,
+    api_key: str,
+    model: str = "qwen/qwen3.8-27b",
+    timeout_seconds: int = 60,
+) -> list[dict]:
+    """Describe up to three sampled video frames with Groq vision; never infer identity or guilt."""
+    if not api_key or not api_key.strip():
+        raise VisionAPIError("Groq API key is not configured.")
+    if not evidence:
+        return []
+    if len(evidence) > 3:
+        evidence = evidence[:3]
+
+    prompt = (
+        "Review these ordered still frames from one user-uploaded video. The application supplies "
+        "the original timestamps. Describe only directly visible, observable safety-relevant events. "
+        "A still frame cannot prove motion; use uncertain when context is insufficient. Only use these "
+        "event_type values: " + ", ".join(sorted(VISION_EVENT_TYPES)) + ". "
+        "For every frame return frame_index (0-based), event_type, review_priority (low, medium, high), "
+        "confidence (0 to 1, uncalibrated estimate), a short factual description, and visible_items "
+        "(up to 8 neutral object or scene descriptions). Never identify people or infer identity, age, "
+        "ethnicity, emotion, intent, guilt, criminality, or dangerousness. Never label a person suspicious "
+        "or assign a person-level risk score. Priority applies only to an observable event and requires "
+        "human review. If no safety event is clear, use no_clear_safety_event or uncertain and low priority. "
+        'Return JSON only: {"frames":[{"frame_index":0,"event_type":"uncertain",'
+        '"review_priority":"low","confidence":0.0,"description":"...","visible_items":["road"]}]}'
+    )
+    content = [{"type": "text", "text": prompt}]
+    for index, item in enumerate(evidence):
+        frame = np.asarray(item["frame"])
+        if frame.ndim != 3 or frame.shape[2] != 3:
+            raise VisionAPIError("An evidence frame has an unsupported image format.")
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            cv2.cvtColor(frame, cv2.COLOR_RGB2BGR),
+            [cv2.IMWRITE_JPEG_QUALITY, 78],
+        )
+        if not ok:
+            raise VisionAPIError("Could not encode an evidence frame for Groq visual review.")
+        image_data = base64.b64encode(encoded.tobytes()).decode("ascii")
+        content.append({
+            "type": "text",
+            "text": f"Frame {index}; original video timestamp {float(item['timestamp_seconds']):.2f} seconds.",
+        })
+        content.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{image_data}"},
+        })
+
+    retryable_statuses = {429, 500, 502, 503, 504}
+    response = None
+    for attempt in range(3):
+        try:
+            response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key.strip()}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": content}],
+                    "temperature": 0.1,
+                    "max_completion_tokens": 1600,
+                    "response_format": {"type": "json_object"},
+                },
+                timeout=timeout_seconds,
+            )
+        except requests.RequestException as exc:
+            if attempt == 2:
+                raise VisionAPIError(
+                    "Could not reach Groq after 3 attempts. Offline analysis remains available."
+                ) from exc
+            time.sleep(2 ** (attempt + 1))
+            continue
+
+        if response.status_code == 200:
+            break
+        if response.status_code not in retryable_statuses:
+            raise VisionAPIError(
+                f"Groq visual review failed (HTTP {response.status_code}). "
+                "Check the API key, model access, and account limits."
+            )
+        if attempt < 2:
+            retry_after = response.headers.get("Retry-After", "")
+            try:
+                wait_seconds = min(12, max(1, int(float(retry_after))))
+            except (TypeError, ValueError):
+                wait_seconds = 2 ** (attempt + 1)
+            time.sleep(wait_seconds)
+
+    if response is None or response.status_code != 200:
+        status = response.status_code if response is not None else "unknown"
+        raise VisionAPIError(
+            f"Groq is temporarily unavailable (HTTP {status}) after 3 attempts. Try again later."
+        )
+    try:
+        body = response.json()
+        output = body["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise VisionAPIError("Groq returned an empty or unsupported vision response.") from exc
+    return _parse_vision_json(output, evidence, model_name=model)
 
 
 def analyze_evidence_with_gemini(
