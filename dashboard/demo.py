@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from src.analytics import filter_incidents, incident_quality_report
 from src.demo import (
     DEMO_AREAS,
     build_demo_signals,
@@ -251,8 +252,8 @@ def _render_video() -> None:
 
 def _render_incidents() -> None:
     incidents = st.session_state.demo_incidents
-    st.subheader("Synthetic incident records")
-    st.caption("Demo mode only displays and generates synthetic records; it cannot modify API/database records.")
+    st.subheader("Incident management · searchable records")
+    st.caption("The current records are synthetic demonstration data.")
     if st.button("Regenerate deterministic sample incidents and sensors"):
         st.session_state.demo_incidents = generate_demo_incidents()
         st.session_state.demo_sensors = generate_demo_sensor_readings()
@@ -263,20 +264,28 @@ def _render_incidents() -> None:
         st.session_state.pop("demo_metrics", None)
         st.session_state.pop("demo_holdout", None)
         st.rerun()
-    category = st.selectbox("Filter category", ["All", *sorted(incidents["category"].unique())])
     area = st.selectbox("Filter area", ["All", *sorted(incidents["area_id"].unique())])
-    visible = incidents
-    if category != "All":
-        visible = visible[visible["category"] == category]
-    if area != "All":
-        visible = visible[visible["area_id"] == area]
+    category = st.selectbox("Filter category", ["All", *sorted(incidents["category"].unique())])
+    timestamps = pd.to_datetime(incidents["timestamp"], utc=True)
+    min_date, max_date = timestamps.min().date(), timestamps.max().date()
+    date_range = st.date_input("Date range", value=(min_date, max_date), min_value=min_date, max_value=max_date)
+    start_date, end_date = (date_range[0], date_range[-1]) if isinstance(date_range, (tuple, list)) else (date_range, date_range)
+    visible = filter_incidents(
+        incidents, area_id=area, category=category, start_date=start_date, end_date=end_date
+    )
+    cols = st.columns(3)
+    cols[0].metric("Matching records", len(visible))
+    cols[1].metric("Areas", visible["area_id"].nunique() if not visible.empty else 0)
+    cols[2].metric("Categories", visible["category"].nunique() if not visible.empty else 0)
     st.dataframe(visible, use_container_width=True, hide_index=True)
     st.download_button(
-        "Download synthetic incident CSV",
-        incidents.to_csv(index=False).encode("utf-8"),
-        file_name="safeguard-synthetic-incidents.csv",
+        "Download filtered incident CSV",
+        visible.to_csv(index=False).encode("utf-8"),
+        file_name="safeguard-filtered-incidents.csv",
         mime="text/csv",
     )
+    with st.expander("Data quality and provenance report"):
+        st.json(incident_quality_report(incidents))
 
 
 def _render_alerts() -> None:
