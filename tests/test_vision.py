@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from src.vision import EventDetection, extract_evidence_frames, inspect_video
+from src.vision import EventDetection, _parse_vision_json, extract_evidence_frames, inspect_video
 
 
 def test_video_fallback_reports_frame_change_without_safety_claim(tmp_path):
@@ -58,3 +58,20 @@ def test_event_detector_interface_only_reports_explicit_model_results(tmp_path):
     assert result["detector_status"] == "test-event-model"
     assert result["events"][0]["type"] == "test_event"
     assert result["safety_inference"] == "none"
+
+
+
+def test_gemini_parser_keeps_event_priority_separate_from_people_and_sanitizes_items():
+    evidence = [{"timestamp_seconds": 4.5}]
+    rows = _parse_vision_json(
+        '{"frames":[{"frame_index":0,"event_type":"visible_smoke_or_flame",'
+        '"review_priority":"high","confidence":0.91,"description":"Visible smoke near a vehicle.",'
+        '"visible_items":["vehicle","road",12]}]}',
+        evidence,
+    )
+    assert len(rows) == 1
+    assert rows[0]["timestamp_seconds"] == 4.5
+    assert rows[0]["hazard_review_level"] == "high"
+    assert rows[0]["visible_items"] == ["vehicle", "road"]
+    assert rows[0]["human_review_required"] is True
+    assert "person" not in rows[0]
