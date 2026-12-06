@@ -344,17 +344,65 @@ def analyze_video_with_gemini(
             '"event_type":"uncertain","review_priority":"low",'
             '"confidence":0.0,"description":"...","visible_items":["road"]}]}'
         )
-        response = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={**headers, "Content-Type": "application/json"},
-            json={"contents": [{"role": "user", "parts": [
+        analysis_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        analysis_payload = {
+            "contents": [{"role": "user", "parts": [
                 {"file_data": {"mime_type": file_mime, "file_uri": file_uri}},
                 {"text": prompt},
-            ]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2400, "responseMimeType": "application/json"}},
-            timeout=timeout_seconds,
-        )
-        if response.status_code != 200:
-            raise VisionAPIError(f"Gemini video analysis failed (HTTP {response.status_code}).")
+            ]}],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 2400,
+                "responseMimeType": "application/json",
+            },
+        }
+
+        # Gemini can return transient overload/rate-limit responses. Retry those
+        # without re-uploading the video; the uploaded file URI remains reusable.
+        retryable_statuses = {429, 500, 502, 503, 504}
+        response = None
+        last_network_error = None
+        for attempt in range(4):
+            try:
+                response = requests.post(
+                    analysis_url,
+                    headers={**headers, "Content-Type": "application/json"},
+                    json=analysis_payload,
+                    timeout=timeout_seconds,
+                )
+                last_network_error = None
+            except requests.RequestException as exc:
+                last_network_error = exc
+                if attempt == 3:
+                    raise VisionAPIError(
+                        "Could not reach Gemini for video analysis after 4 attempts. "
+                        "Please retry later; offline analysis remains available."
+                    ) from exc
+                time.sleep(2 ** (attempt + 1))
+                continue
+
+            if response.status_code == 200:
+                break
+            if response.status_code not in retryable_statuses:
+                raise VisionAPIError(
+                    f"Gemini video analysis failed (HTTP {response.status_code}). "
+                    "Check the model name, API access, and request limits."
+                )
+            if attempt < 3:
+                # Respect a short numeric Retry-After hint when provided.
+                retry_after = response.headers.get("Retry-After", "")
+                try:
+                    wait_seconds = min(15, max(1, int(float(retry_after))))
+                except (TypeError, ValueError):
+                    wait_seconds = 2 ** (attempt + 1)
+                time.sleep(wait_seconds)
+
+        if response is None or response.status_code != 200:
+            status = response.status_code if response is not None else "unknown"
+            raise VisionAPIError(
+                f"Gemini video analysis is temporarily unavailable (HTTP {status}) "
+                "after 4 attempts. Please try again later."
+            )
         body = response.json()
         output = body["candidates"][0]["content"]["parts"][0]["text"]
         match_start, match_end = output.find("{"), output.rfind("}")
