@@ -22,8 +22,12 @@ demo_mode_setting = os.getenv("SAFEGUARD_DEMO_MODE")
 if demo_mode_setting is None:
     try:
         demo_mode_setting = st.secrets.get("SAFEGUARD_DEMO_MODE")
-    except FileNotFoundError:
+    except (FileNotFoundError, KeyError):
         demo_mode_setting = None
+
+# Public Streamlit deployment defaults to the standalone demo unless explicitly disabled.
+if demo_mode_setting is None:
+    demo_mode_setting = "true"
 
 if demo_mode_enabled(demo_mode_setting):
     from dashboard.demo import render_demo
