@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -127,8 +128,14 @@ def _parse_vision_json(text: str, evidence: list[dict]) -> list[dict]:
         raise VisionAPIError("The vision model response is missing its frames list.")
 
     results = []
-    for index, item in enumerate(rows[:len(evidence)]):
+    for position, item in enumerate(rows[:len(evidence)]):
         if not isinstance(item, dict):
+            continue
+        try:
+            index = int(item.get("frame_index", position))
+        except (TypeError, ValueError):
+            index = position
+        if index < 0 or index >= len(evidence):
             continue
         event_type = item.get("event_type", "uncertain")
         if event_type not in VISION_EVENT_TYPES:
@@ -195,7 +202,7 @@ def analyze_evidence_with_gemini(
         if not ok:
             raise VisionAPIError("Could not encode an evidence frame for visual review.")
         parts.append({"text": f"Frame {index}; timestamp {float(item['timestamp_seconds']):.2f} seconds."})
-        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": __import__("base64").b64encode(encoded.tobytes()).decode("ascii")}})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(encoded.tobytes()).decode("ascii")}})
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     try:
@@ -204,7 +211,7 @@ def analyze_evidence_with_gemini(
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json={
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 1200},
+                "generationConfig": {\n                    "temperature": 0.1,\n                    "maxOutputTokens": 1200,\n                    "responseMimeType": "application/json",\n                },
             },
             timeout=timeout_seconds,
         )
