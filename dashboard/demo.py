@@ -16,14 +16,13 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
-from src.vision import OpenCVHOGPersonDetector, VideoInspectionError, inspect_video
-
-# Optional Groq frame review; the dashboard remains usable without an API key.
-try:
-    from src.vision import analyze_evidence_with_groq, extract_evidence_frames
-except ImportError:
-    analyze_evidence_with_groq = None
-    extract_evidence_frames = None
+from src.vision import (
+    OpenCVHOGPersonDetector,
+    VideoInspectionError,
+    analyze_video_with_gemini,
+    extract_evidence_frames,
+    inspect_video,
+)
 
 
 PAGES = [
@@ -177,13 +176,13 @@ def _render_geographic() -> None:
     st.caption("Forecasts estimate daily counts by area only; they do not predict individuals or confirm events.")
 
 
-def _get_groq_api_key() -> str | None:
-    """Read the Groq key from server environment or Streamlit Secrets."""
-    key = os.getenv("GROQ_API_KEY")
+def _get_gemini_api_key() -> str | None:
+    """Read the Gemini key from server environment or Streamlit Secrets."""
+    key = os.getenv("GEMINI_API_KEY")
     if key:
         return key.strip()
     try:
-        return str(st.secrets.get("GROQ_API_KEY", "")).strip() or None
+        return str(st.secrets.get("GEMINI_API_KEY", "")).strip() or None
     except (FileNotFoundError, KeyError, AttributeError):
         return None
 
@@ -192,8 +191,8 @@ def _render_video() -> None:
     st.subheader("Video Intelligence · visual evidence review")
     st.info(
         "Upload an authorized MP4/AVI/MOV/MKV clip (up to 32 MB). OpenCV performs the offline pass. "
-        "Optional Groq AI review sends up to three timestamped still frames—not the full video—to "
-        "the Groq vision model. Results are fallible event-level cues and always require human review."
+        "Optional Gemini video review sends the complete uploaded clip for temporal, scene-level analysis "
+        "instead of relying on only three still frames. Results are fallible and require human review."
     )
     uploaded = st.file_uploader(
         "Upload video (maximum 32 MB)",
@@ -208,11 +207,11 @@ def _render_video() -> None:
         st.error(f"File is {uploaded.size / (1024 * 1024):.1f} MB. The maximum is 32 MB.")
         return
     st.caption(f"{uploaded.name} · {uploaded.size / (1024 * 1024):.1f} MB")
-    groq_key_available = bool(_get_groq_api_key())
+    gemini_key_available = bool(_get_gemini_api_key())
     use_ai_review = st.checkbox(
-        "Send up to 3 sampled frames to Groq for AI visual review",
-        value=groq_key_available,
-        help="Only three timestamped JPEG frames are sent to Groq. Requires GROQ_API_KEY; provider data policies, quotas and charges apply.",
+        "Send the complete uploaded clip to Gemini for video review",
+        value=gemini_key_available,
+        help="The complete uploaded video is sent to Gemini for temporal analysis. Requires GEMINI_API_KEY; provider data policies, quotas and charges apply.",
     )
     if st.button("Analyze video", type="primary"):
         temporary_path = None
@@ -227,24 +226,20 @@ def _render_video() -> None:
                     max_sampled_frames=180,
                     detector=OpenCVHOGPersonDetector(),
                 )
-                evidence = extract_evidence_frames(temporary_path, max_frames=3) if extract_evidence_frames else []
+                evidence = extract_evidence_frames(temporary_path, max_frames=3)
             st.session_state.demo_video_result = result
             st.session_state.demo_video_evidence = evidence
             st.session_state.pop("demo_video_ai_review", None)
             if use_ai_review:
-                api_key = _get_groq_api_key()
-                if analyze_evidence_with_groq is None or extract_evidence_frames is None:
-                    st.warning("Groq visual review is unavailable in this deployment version. Offline analysis and evidence pictures remain available.")
-                elif not api_key:
-                    st.warning("Groq key not configured. Add GROQ_API_KEY in Streamlit Secrets to enable AI visual review.")
-                elif not evidence:
-                    st.warning("No readable evidence frames were extracted from this clip.")
+                api_key = _get_gemini_api_key()
+                if not api_key:
+                    st.warning("Gemini key not configured. Add GEMINI_API_KEY in Streamlit Secrets to enable full-video review.")
                 else:
-                    with st.spinner("Sending the sampled frames to Groq for visual review..."):
-                        st.session_state.demo_video_ai_review = analyze_evidence_with_groq(
-                            evidence,
+                    with st.spinner("Uploading the clip to Gemini and analyzing the video timeline..."):
+                        st.session_state.demo_video_ai_review = analyze_video_with_gemini(
+                            temporary_path,
                             api_key=api_key,
-                            model=os.getenv("SAFEGUARD_GROQ_VISION_MODEL", "qwen/qwen3.8-27b"),
+                            model=os.getenv("SAFEGUARD_GEMINI_VIDEO_MODEL", "gemini-3.8-flash"),
                         )
             st.success(
                 f"Analysis complete · {result['sampled_frames']} frames sampled · "
@@ -290,13 +285,14 @@ def _render_video() -> None:
                     st.image(item["frame"], caption=f"Original evidence · {item['timestamp_seconds']:.2f}s")
         ai_rows = st.session_state.get("demo_video_ai_review")
         if ai_rows is not None:
-            st.subheader("Groq visual review · event-level cues only")
+            st.subheader("Gemini video review · time-bounded event cues")
             if not ai_rows:
-                st.info("The vision model did not return frame observations.")
+                st.info("Gemini did not identify a clear safety-event segment in this clip.")
             for row in ai_rows:
                 priority = row["review_priority"].upper()
-                timestamp = row.get("timestamp_seconds", 0.0)
-                st.markdown(f"**{timestamp:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} event-review priority**")
+                start = row.get("start_seconds", 0.0)
+                end = row.get("end_seconds", start)
+                st.markdown(f"**{start:.2f}s–{end:.2f}s · {row['event_type'].replace('_', ' ').title()} · {priority} event-review priority**")
                 st.write(row["description"])
                 st.caption(
                     f"Event review priority: {row.get('hazard_review_level', row['review_priority']).upper()} · "
@@ -306,18 +302,18 @@ def _render_video() -> None:
                 if row.get("visible_items"):
                     st.write("Visible items:", ", ".join(row["visible_items"]))
             st.download_button(
-                "Download Groq visual review (JSON)",
+                "Download Gemini video review (JSON)",
                 json.dumps(ai_rows, indent=2).encode("utf-8"),
-                file_name="safeguard-groq-visual-review.json",
+                file_name="safeguard-gemini-video-review.json",
                 mime="application/json",
             )
         if result["truncated"]:
             st.warning("Processing limit reached: the full clip was not decoded. Try a shorter clip.")
         st.caption(result["limitations"])
         st.json({key: value for key, value in result.items() if key not in {"events", "sample_timestamps_seconds"}})
-    if not _get_groq_api_key():
+    if not _get_gemini_api_key():
         st.warning(
-            "Online Groq review needs a server-side GROQ_API_KEY. Add it in "
+            "Full-video AI review needs a server-side GEMINI_API_KEY. Add it in "
             "Streamlit Cloud → App settings → Secrets, then reboot the app. "
             "Offline observations and evidence pictures work without this key."
         )
