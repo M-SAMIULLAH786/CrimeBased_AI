@@ -36,6 +36,7 @@ PAGES = [
     "Sensor Monitoring",
     "AI Model Center",
     "Settings and Security",
+    "Operations & Reports",
 ]
 
 
@@ -393,6 +394,18 @@ def _render_incidents() -> None:
     visible = filter_incidents(
         incidents, area_id=area, category=category, start_date=start_date, end_date=end_date
     )
+    search_text = st.text_input(
+        "Quick search",
+        placeholder="Search area, category, or timestamp...",
+        help="Searches the currently filtered synthetic incident records.",
+    ).strip().lower()
+    if search_text:
+        searchable = (
+            visible["area_id"].astype(str) + " " +
+            visible["category"].astype(str) + " " +
+            visible["timestamp"].astype(str)
+        ).str.lower()
+        visible = visible[searchable.str.contains(search_text, regex=False)]
     cols = st.columns(3)
     cols[0].metric("Matching records", len(visible))
     cols[1].metric("Areas", visible["area_id"].nunique() if not visible.empty else 0)
@@ -538,6 +551,124 @@ def _render_settings() -> None:
     st.write("Synthetic records are generated in memory and labeled `synthetic=true`.")
 
 
+
+def _render_operations_reports() -> None:
+    """Cross-module synthetic operations view with downloadable audit snapshot."""
+    incidents = st.session_state.demo_incidents.copy()
+    sensors = st.session_state.demo_sensors.copy()
+    alerts = st.session_state.demo_alerts
+    st.subheader("Operations intelligence & reporting")
+    st.caption(
+        "Unified view of the demonstration workspace. All records and analytics here are synthetic; "
+        "this page is not a live emergency operations feed."
+    )
+
+    incidents["timestamp"] = pd.to_datetime(incidents["timestamp"], utc=True)
+    sensors["observed_at"] = pd.to_datetime(sensors["observed_at"], utc=True)
+    start = incidents["timestamp"].min().date()
+    end = incidents["timestamp"].max().date()
+    selected = st.date_input(
+        "Reporting period",
+        value=(start, end),
+        min_value=start,
+        max_value=end,
+        key="operations_report_period",
+    )
+    start_date, end_date = (
+        (selected[0], selected[-1]) if isinstance(selected, (tuple, list))
+        else (selected, selected)
+    )
+    period = incidents[
+        (incidents["timestamp"].dt.date >= start_date)
+        & (incidents["timestamp"].dt.date <= end_date)
+    ].copy()
+    period_sensors = sensors[
+        (sensors["observed_at"].dt.date >= start_date)
+        & (sensors["observed_at"].dt.date <= end_date)
+    ].copy()
+
+    open_alerts = [a for a in alerts if a["status"] not in {"dismissed", "resolved"}]
+    anomaly_count = int(period_sensors["anomaly"].sum())
+    critical_count = int(period_sensors["critical"].sum())
+    metrics = st.columns(4)
+    metrics[0].metric("Incidents in period", len(period))
+    metrics[1].metric("Areas covered", period["area_id"].nunique())
+    metrics[2].metric("Sensor anomalies", anomaly_count)
+    metrics[3].metric("Open demo alerts", len(open_alerts))
+
+    left, right = st.columns(2)
+    with left:
+        st.markdown("**Daily incident trend**")
+        daily = period.assign(day=period["timestamp"].dt.floor("D")).groupby("day").size()
+        st.line_chart(daily.rename("incidents"))
+    with right:
+        st.markdown("**Incident mix by area and category**")
+        mix = period.pivot_table(
+            index="area_id", columns="category", values="timestamp",
+            aggfunc="count", fill_value=0,
+        )
+        st.dataframe(mix, use_container_width=True)
+
+    st.markdown("**Time-of-day distribution (UTC)**")
+    if period.empty:
+        st.info("No synthetic incident records exist in this reporting period.")
+    else:
+        hourly = period.assign(hour=period["timestamp"].dt.hour).groupby("hour").size()
+        st.bar_chart(hourly.rename("records"))
+
+    st.markdown("**Sensor anomaly register**")
+    anomaly_rows = period_sensors[period_sensors["anomaly"]].copy()
+    if anomaly_rows.empty:
+        st.success("No anomalies in the selected synthetic sensor period.")
+    else:
+        st.dataframe(
+            anomaly_rows[["observed_at", "area_id", "sensor_id", "metric", "value", "unit", "critical", "explanation"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    st.markdown("**Alert lifecycle summary**")
+    if alerts:
+        alert_summary = pd.DataFrame(alerts).groupby(["priority", "status"]).size().unstack(fill_value=0)
+        st.dataframe(alert_summary, use_container_width=True)
+    else:
+        st.info("No alerts are currently present.")
+
+    report = {
+        "report_name": "SafeGuard AI synthetic operations snapshot",
+        "generated_at_utc": pd.Timestamp.now(tz="UTC").isoformat(),
+        "synthetic_data": True,
+        "reporting_period_utc": {"start": str(start_date), "end": str(end_date)},
+        "summary": {
+            "incident_records": int(len(period)),
+            "areas_covered": int(period["area_id"].nunique()) if not period.empty else 0,
+            "sensor_anomalies": anomaly_count,
+            "critical_sensor_anomalies": critical_count,
+            "open_alerts": len(open_alerts),
+        },
+        "incidents": json.loads(period.to_json(orient="records", date_format="iso")),
+        "sensor_anomalies": json.loads(anomaly_rows.to_json(orient="records", date_format="iso")),
+        "alerts": alerts,
+        "limitations": [
+            "All records are synthetic demonstration data.",
+            "Sensor anomalies and model outputs require human verification.",
+            "No individual-level risk scoring, identity recognition, or automated enforcement.",
+        ],
+    }
+    st.download_button(
+        "Download complete operations snapshot (JSON)",
+        json.dumps(report, indent=2, default=str).encode("utf-8"),
+        file_name="safeguard-operations-snapshot.json",
+        mime="application/json",
+        type="primary",
+    )
+    st.download_button(
+        "Download reporting-period incidents (CSV)",
+        period.to_csv(index=False).encode("utf-8"),
+        file_name="safeguard-period-incidents.csv",
+        mime="text/csv",
+    )
+
 def render_demo() -> None:
     _initialize_demo_data()
     st.title("SafeGuard AI · Demonstration")
@@ -557,6 +688,7 @@ def render_demo() -> None:
         "Sensor Monitoring": _render_sensors,
         "AI Model Center": _render_model_center,
         "Settings and Security": _render_settings,
+        "Operations & Reports": _render_operations_reports,
     }
     renderers[page]()
 
