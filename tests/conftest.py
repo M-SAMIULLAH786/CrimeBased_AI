@@ -4,6 +4,8 @@ from pathlib import Path
 
 os.environ["SAFEGUARD_DATABASE_URL"] = "sqlite:///./test_safeguard.db"
 os.environ["SAFEGUARD_SECRET_KEY"] = "test-key-not-for-production-0123456789"
+os.environ["ADMIN_USERNAME"] = "test-admin"
+os.environ["ADMIN_PASSWORD"] = "a-very-long-test-admin-password"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest

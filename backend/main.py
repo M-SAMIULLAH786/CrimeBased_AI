@@ -1,5 +1,7 @@
 import json
+import logging
 import os
+import secrets
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -7,8 +9,8 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import desc, func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import desc, func, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.database import Base, engine, get_db
@@ -25,6 +27,9 @@ from src.anomaly import detect_anomaly
 from src.fusion import evaluate_signal
 from src.vision import VideoInspectionError, inspect_video
 
+logger = logging.getLogger(__name__)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
@@ -33,9 +38,21 @@ async def lifespan(_: FastAPI):
             if db.scalar(select(Role).where(Role.name == name)) is None:
                 db.add(Role(name=name))
         db.commit()
-        username, password = os.getenv("ADMIN_USERNAME"), os.getenv("ADMIN_PASSWORD")
-        if username and password and db.scalar(select(User).where(User.username == username)) is None:
+        username = os.getenv("ADMIN_USERNAME", "admin").strip()
+        if not username:
+            raise RuntimeError("ADMIN_USERNAME must not be empty.")
+        if db.scalar(select(User).where(User.username == username)) is None:
+            password = os.getenv("ADMIN_PASSWORD")
+            if not password:
+                password = secrets.token_urlsafe(24)
+                logger.warning(
+                    "Generated initial administrator credentials: username=%s password=%s. "
+                    "Save the password and configure ADMIN_PASSWORD before restarting.",
+                    username,
+                    password,
+                )
             from backend.security import create_user
+
             create_user(db, username, password, "admin")
         if db.scalar(select(ModelRegistry).where(ModelRegistry.name == "area-poisson")) is None:
             db.add(ModelRegistry(
@@ -59,7 +76,14 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("SAFEGUARD_CORS_ORIGINS", "http://localhost:8501,http://127.0.0.1:8501").split(","),
+    allow_origins=[
+        origin.strip()
+        for origin in os.getenv(
+            "SAFEGUARD_CORS_ORIGINS",
+            "http://localhost:8501,http://127.0.0.1:8501",
+        ).split(",")
+        if origin.strip()
+    ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
@@ -142,6 +166,12 @@ def _create_alert(db: Session, signal: AlertSignal, user: User | None) -> Alert 
 
 @app.get("/api/health")
 def health():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.exception("Database health check failed.")
+        raise HTTPException(status_code=503, detail="Database connection unavailable.") from exc
     return {"status": "ok", "database": engine.dialect.name, "vision_detector": "unavailable"}
 
 

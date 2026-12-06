@@ -1,3 +1,13 @@
+import os
+
+from sqlalchemy import select
+
+
+import os
+
+from sqlalchemy import select
+
+
 def test_health_and_authentication_required(client):
     assert client.get("/api/health").json()["status"] == "ok"
     assert client.get("/api/dashboard").status_code == 401
@@ -6,6 +16,47 @@ def test_health_and_authentication_required(client):
 def test_demo_setting_does_not_disable_api_authentication(client, monkeypatch):
     monkeypatch.setenv("SAFEGUARD_DEMO_MODE", "true")
     assert client.get("/api/dashboard").status_code == 401
+
+
+def test_health_checks_database_connection(client):
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json()["database"] == "sqlite"
+
+
+def test_initial_admin_account_is_created_at_startup(client):
+    from backend.database import SessionLocal
+    from backend.models import Role, User
+
+    username = os.getenv("ADMIN_USERNAME", "admin")
+    with SessionLocal() as db:
+        admin = db.scalar(select(User).where(User.username == username))
+        assert admin is not None
+        role = db.get(Role, admin.role_id)
+        assert role is not None and role.name == "admin"
+
+
+def test_initial_admin_can_authenticate(client):
+    response = client.post("/api/auth/token", json={
+        "username": os.environ["ADMIN_USERNAME"],
+        "password": os.environ["ADMIN_PASSWORD"],
+    })
+    assert response.status_code == 200
+    assert response.json()["access_token"]
+
+
+def test_postgresql_urls_use_psycopg_v3():
+    from backend.database import build_engine
+
+    for url in (
+        "postgres://user:password@localhost/safeguard",
+        "postgresql://user:password@localhost/safeguard",
+    ):
+        test_engine = build_engine(url)
+        try:
+            assert test_engine.dialect.driver == "psycopg"
+        finally:
+            test_engine.dispose()
 
 
 def test_sensor_alert_verification_lifecycle(client, auth_headers):

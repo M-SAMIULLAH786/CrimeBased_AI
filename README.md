@@ -15,17 +15,17 @@ SafeGuard AI is a local-first public-safety prototype for **area-level incident 
 - Streamlit dashboard with login and incident, sensor, map-summary, alert, model, and camera views.
 - Deterministic synthetic data generation for local testing, clearly labeled as synthetic.
 
-## Quick start (Python 3.11+)
+## Quick start (Python 3.12)
 
 ```bash
 python -m venv .venv
 # Windows PowerShell:
 .\.venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
+# macOS/Linux: source .venv/bin/activate
 python -m pip install -r requirements.txt
-Copy-Item .env.example .env   # Windows PowerShell; configure a strong admin password
-python scripts/create_admin.py
+# Windows PowerShell: Copy-Item .env.example .env
+# macOS/Linux: cp .env.example .env
+python -c "from pathlib import Path; import secrets; p=Path('.env'); p.write_text(p.read_text().replace('replace-with-a-random-secret-at-least-32-characters', secrets.token_urlsafe(32)))"
 uvicorn backend.main:app --reload
 ```
 
@@ -35,7 +35,7 @@ In another terminal, activate the same environment and run:
 streamlit run dashboard/app.py
 ```
 
-The API is at `http://127.0.0.1:8000`; interactive API documentation is at `/docs`. Set `SAFEGUARD_DATABASE_URL` in `.env` to a PostgreSQL SQLAlchemy URL to use PostgreSQL. SQLite is the local default. The application creates tables on startup; formal Alembic migrations are not yet included.
+The API is at `http://127.0.0.1:8000`; interactive API documentation is at `/docs`. Set `SAFEGUARD_DATABASE_URL` in `.env` to a PostgreSQL URL to use PostgreSQL. SQLite is the local default. On first startup, tables and the initial `ADMIN_USERNAME` account are created automatically. If `ADMIN_PASSWORD` is unset, a cryptographically random password is generated once and printed to the API startup log; save it and configure it in the environment before restarting. The application creates tables on startup; formal Alembic migrations are not yet included.
 
 For a reproducible synthetic walkthrough:
 
@@ -50,7 +50,19 @@ Synthetic data is not evidence about real crime patterns. The model command prin
 
 ## Docker
 
-`docker compose up --build` starts PostgreSQL, the API, and the dashboard. Configure `SAFEGUARD_SECRET_KEY`, `SAFEGUARD_DB_PASSWORD`, `ADMIN_USERNAME`, and a strong `ADMIN_PASSWORD` in the shell or an ignored `.env` file before startup. The database is persisted in a named volume; a locally trained model can be mounted read-only from `models/historical/`.
+`docker compose up --build` starts PostgreSQL, the API, and the dashboard. Configure `SAFEGUARD_SECRET_KEY`, `SAFEGUARD_DB_PASSWORD`, and `ADMIN_USERNAME` in the shell or an ignored `.env` file before startup. If `ADMIN_PASSWORD` is omitted, the API generates one and prints it once at startup. The database is persisted in a named volume; a locally trained model can be mounted read-only from `models/historical/`.
+
+## Hosted deployment
+
+The repository includes `render.yaml` for the FastAPI service and a persistent Render PostgreSQL database. The Blueprint generates `SAFEGUARD_SECRET_KEY` and `ADMIN_PASSWORD`; set `ADMIN_USERNAME` when prompted. Render connects the database as `SAFEGUARD_DATABASE_URL`, and the backend normalizes Render's PostgreSQL URL to the installed psycopg v3 driver. Render's database plan is paid; review the plan and pricing before creating resources.
+
+1. In Render, choose **New + → Blueprint**, connect this repository, and select `feat/safeguard-ai-prototype` (or the branch you intend to deploy). Review the generated web service and PostgreSQL resource, enter `ADMIN_USERNAME`, and apply the Blueprint.
+2. Wait for the API health check to pass. Copy the actual service URL from Render; its health endpoint is `<Render service URL>/api/health`.
+3. In Streamlit Community Cloud, create an app from this repository and branch, with `dashboard/app.py` as the entry point. Choose **Python 3.12** in Advanced settings. In the app's **Settings → Secrets**, add the root-level key `SAFEGUARD_API_URL = "<actual Render service URL>"` (no trailing slash).
+4. Copy the actual `https://<your-app>.streamlit.app` origin. In Render's API service **Environment**, set `SAFEGUARD_CORS_ORIGINS` to that exact origin (scheme and host only), save, and redeploy.
+5. Read the generated `ADMIN_PASSWORD` from the Render service environment, then sign in to the Streamlit app using it and the configured `ADMIN_USERNAME`. Change/store these values securely; do not commit them.
+
+Required deployment environment variables: `SAFEGUARD_DATABASE_URL` (from the Render database), `SAFEGUARD_SECRET_KEY` (generated), `ADMIN_USERNAME` (chosen by you), `ADMIN_PASSWORD` (generated or chosen securely), and `SAFEGUARD_CORS_ORIGINS` (the exact Streamlit origin). `SAFEGUARD_TOKEN_TTL_MINUTES` is optional and defaults to 60. Do not use a guessed service URL; use the URL assigned by Render.
 
 ## Windows scripts
 
