@@ -211,7 +211,11 @@ def analyze_evidence_with_gemini(
             headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
             json={
                 "contents": [{"role": "user", "parts": parts}],
-                "generationConfig": {\n                    "temperature": 0.1,\n                    "maxOutputTokens": 1200,\n                    "responseMimeType": "application/json",\n                },
+                "generationConfig": {
+                    "temperature": 0.1,
+                    "maxOutputTokens": 1200,
+                    "responseMimeType": "application/json",
+                },
             },
             timeout=timeout_seconds,
         )
