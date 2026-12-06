@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -244,6 +245,173 @@ def analyze_evidence_with_gemini(
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise VisionAPIError("The vision provider returned an empty or unsupported response.") from exc
     return _parse_vision_json(text, evidence)
+
+
+
+def analyze_video_with_gemini(
+    path: str | Path,
+    *,
+    api_key: str,
+    model: str = "gemini-3.8-flash",
+    timeout_seconds: int = 90,
+) -> list[dict]:
+    """Send an explicitly uploaded clip to Gemini for temporal, event-level review."""
+    if not api_key or not api_key.strip():
+        raise VisionAPIError("Gemini API key is not configured.")
+    video_path = Path(path)
+    mime_type = {
+        ".mp4": "video/mp4", ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo", ".mkv": "video/x-matroska",
+    }.get(video_path.suffix.lower())
+    if not mime_type:
+        raise VisionAPIError("Unsupported video format for online review.")
+    size = video_path.stat().st_size
+    if size > 32 * 1024 * 1024:
+        raise VisionAPIError("Online review is limited to 32 MB clips.")
+    headers = {"x-goog-api-key": api_key.strip()}
+    upload_url = None
+    file_name = None
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        with video_path.open("rb") as stream:
+            start_response = requests.post(
+                "https://generativelanguage.googleapis.com/upload/v1beta/files",
+                headers={
+                    **headers,
+                    "X-Goog-Upload-Protocol": "resumable",
+                    "X-Goog-Upload-Command": "start",
+                    "X-Goog-Upload-Header-Content-Length": str(size),
+                    "X-Goog-Upload-Header-Content-Type": mime_type,
+                    "Content-Type": "application/json",
+                },
+                json={"file": {"display_name": f"safeguard-review-{video_path.name}"}},
+                timeout=timeout_seconds,
+            )
+            if start_response.status_code not in (200, 201):
+                raise VisionAPIError(f"Gemini upload initialization failed (HTTP {start_response.status_code}).")
+            upload_url = start_response.headers.get("x-goog-upload-url")
+            if not upload_url:
+                raise VisionAPIError("Gemini did not return an upload URL.")
+            upload_response = requests.post(
+                upload_url,
+                headers={
+                    "Content-Length": str(size),
+                    "X-Goog-Upload-Offset": "0",
+                    "X-Goog-Upload-Command": "upload, finalize",
+                },
+                data=stream,
+                timeout=timeout_seconds,
+            )
+        if upload_response.status_code not in (200, 201):
+            raise VisionAPIError(f"Gemini video upload failed (HTTP {upload_response.status_code}).")
+        file_info = upload_response.json().get("file", {})
+        file_name = file_info.get("name")
+        file_uri = file_info.get("uri")
+        file_mime = file_info.get("mimeType", mime_type)
+        if not file_name or not file_uri:
+            raise VisionAPIError("Gemini upload response did not include a usable file reference.")
+
+        while time.monotonic() < deadline:
+            status_response = requests.get(
+                f"https://generativelanguage.googleapis.com/v1beta/{file_name}",
+                headers=headers,
+                timeout=timeout_seconds,
+            )
+            if status_response.status_code != 200:
+                raise VisionAPIError(f"Gemini video status check failed (HTTP {status_response.status_code}).")
+            state = status_response.json().get("state")
+            if state == "ACTIVE":
+                break
+            if state == "FAILED":
+                raise VisionAPIError("Gemini could not process this video.")
+            time.sleep(2)
+        else:
+            raise VisionAPIError("Gemini video processing timed out. Try a shorter clip.")
+
+        prompt = (
+            "Review this user-uploaded video as a safety-event reviewer. Return JSON only with "
+            "a top-level 'segments' array. Each segment must describe a time-bounded, directly visible "
+            "scene-level safety event, with start_seconds, end_seconds, event_type (only: "
+            + ", ".join(sorted(VISION_EVENT_TYPES)) + "), review_priority (low, medium, high), "
+            "confidence (uncalibrated 0..1), description (brief factual wording), and visible_items "
+            "(up to 8 neutral object/scene descriptions). Analyze temporal context and motion where visible. "
+            "Never label a person dangerous, suspicious, criminal, normal/abnormal, or assign any individual "
+            "risk score. Do not infer identity, intent, emotion, guilt, age, ethnicity, or criminality. "
+            "Priority is only for an observable event: high for a clear immediate hazard (flames/collision), "
+            "medium for plausible fall/smoke/altercation needing prompt human review, low for uncertain or "
+            "minor cues. Do not claim a crime occurred. If no safety event is clear, return an empty segments "
+            "array. JSON shape: {\\"segments\\":[{\\"start_seconds\\":1.0,\\"end_seconds\\":2.0,"
+            "\\"event_type\\":\\"uncertain\\",\\"review_priority\\":\\"low\\","
+            "\\"confidence\\":0.0,\\"description\\":\\"...\\",\\"visible_items\\":[\\"road\\"]}]}"
+        )
+        response = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={**headers, "Content-Type": "application/json"},
+            json={"contents": [{"role": "user", "parts": [
+                {"file_data": {"mime_type": file_mime, "file_uri": file_uri}},
+                {"text": prompt},
+            ]}], "generationConfig": {"temperature": 0.1, "maxOutputTokens": 2400, "responseMimeType": "application/json"}},
+            timeout=timeout_seconds,
+        )
+        if response.status_code != 200:
+            raise VisionAPIError(f"Gemini video analysis failed (HTTP {response.status_code}).")
+        body = response.json()
+        output = body["candidates"][0]["content"]["parts"][0]["text"]
+        match_start, match_end = output.find("{"), output.rfind("}")
+        if match_start < 0 or match_end <= match_start:
+            raise VisionAPIError("Gemini returned an unreadable video review.")
+        payload = json.loads(output[match_start:match_end + 1])
+        segments = payload.get("segments") if isinstance(payload, dict) else None
+        if not isinstance(segments, list):
+            raise VisionAPIError("Gemini video review is missing its segments list.")
+        cleaned = []
+        for item in segments[:30]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                start = max(0.0, float(item.get("start_seconds", 0)))
+                end = max(start, float(item.get("end_seconds", start)))
+                confidence = max(0.0, min(1.0, float(item.get("confidence", 0))))
+            except (TypeError, ValueError):
+                continue
+            event_type = item.get("event_type", "uncertain")
+            if event_type not in VISION_EVENT_TYPES:
+                event_type = "uncertain"
+            priority = item.get("review_priority", "low")
+            if priority not in REVIEW_PRIORITIES:
+                priority = "low"
+            items = item.get("visible_items", [])
+            if not isinstance(items, list):
+                items = []
+            cleaned.append({
+                "start_seconds": start,
+                "end_seconds": end,
+                "event_type": event_type,
+                "review_priority": priority,
+                "hazard_review_level": priority,
+                "confidence_uncalibrated": confidence,
+                "description": str(item.get("description", "No reliable description returned."))[:500],
+                "visible_items": [str(x).strip()[:120] for x in items[:8] if isinstance(x, str) and x.strip()],
+                "model": model,
+                "human_review_required": True,
+            })
+        return cleaned
+    except requests.RequestException as exc:
+        raise VisionAPIError("Could not reach Gemini. Offline analysis remains available.") from exc
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        if isinstance(exc, VisionAPIError):
+            raise
+        raise VisionAPIError("Gemini returned an invalid video review response.") from exc
+    finally:
+        if file_name:
+            try:
+                requests.delete(
+                    f"https://generativelanguage.googleapis.com/v1beta/{file_name}",
+                    headers=headers,
+                    timeout=10,
+                )
+            except requests.RequestException:
+                pass
 
 
 def inspect_video(
