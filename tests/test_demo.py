@@ -12,6 +12,8 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import load_model, predict_area, save_model, train_evaluate
+from src.analytics import filter_incidents, incident_quality_report
+from src.vision import EventDetection, OpenCVHOGPersonDetector
 
 
 def test_demo_mode_setting_parses_explicit_values():
@@ -49,11 +51,11 @@ def test_streamlit_entry_point_opens_without_login_in_demo_mode(monkeypatch):
     assert not any("Sign in" in element.value for element in app.subheader)
 
 
-def test_streamlit_entry_point_falls_back_to_login_without_secrets(monkeypatch):
+def test_streamlit_entry_point_defaults_to_public_demo_without_secrets(monkeypatch):
     monkeypatch.delenv("SAFEGUARD_DEMO_MODE", raising=False)
     app = AppTest.from_file("dashboard/app.py").run()
     assert not app.exception
-    assert any("Sign in" in element.value for element in app.subheader)
+    assert any("DEMO MODE" in element.value for element in app.warning)
 
 
 def test_demo_script_runs_as_a_standalone_streamlit_app():
@@ -132,3 +134,27 @@ def test_fusion_preserves_duplicate_sources_and_alert_lifecycle():
     assert len(resolved["notes"]) == 3
     with pytest.raises(ValueError, match="not valid"):
         transition_demo_alert(resolved, "verify", "Invalid transition.")
+
+
+
+def test_incident_filters_and_quality_report():
+    incidents = generate_demo_incidents(days=14)
+    start = incidents["timestamp"].min().date()
+    filtered = filter_incidents(incidents, area_id="demo-area-north", category="theft", start_date=start)
+    assert not filtered.empty
+    assert set(filtered["area_id"]) == {"demo-area-north"}
+    assert set(filtered["category"]) == {"theft"}
+    report = incident_quality_report(incidents)
+    assert report["rows"] == len(incidents)
+    assert report["synthetic_rows"] == len(incidents)
+    assert report["non_synthetic_rows"] == 0
+
+
+def test_hog_video_detector_returns_cautious_observation_contract():
+    import numpy as np
+    detector = OpenCVHOGPersonDetector()
+    blank = np.zeros((240, 320, 3), dtype=np.uint8)
+    detections = detector.detect(blank, timestamp_seconds=1.0)
+    assert isinstance(detections, list)
+    assert all(isinstance(item, EventDetection) for item in detections)
+    assert all(0 <= item.confidence <= 1 for item in detections)
