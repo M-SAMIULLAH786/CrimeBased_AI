@@ -19,7 +19,6 @@ from src.historical import FEATURES, daily_area_counts, predict_area, train_eval
 from src.vision import (
     OpenCVHOGPersonDetector,
     VideoInspectionError,
-    VisionAPIError,
     analyze_evidence_with_gemini,
     extract_evidence_frames,
     inspect_video,
@@ -246,7 +245,7 @@ def _render_video() -> None:
                 f"Analysis complete · {result['sampled_frames']} frames sampled · "
                 f"{result['event_count']} offline review flags"
             )
-        except (OSError, VideoInspectionError, VisionAPIError, ValueError) as exc:
+        except (OSError, VideoInspectionError, RuntimeError, ValueError) as exc:
             st.error(f"Could not complete video analysis: {exc}")
         finally:
             if temporary_path and os.path.exists(temporary_path):
