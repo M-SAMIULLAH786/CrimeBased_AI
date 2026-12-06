@@ -16,7 +16,14 @@ from src.demo import (
     transition_demo_alert,
 )
 from src.historical import FEATURES, daily_area_counts, predict_area, train_evaluate
-from src.vision import (\n    OpenCVHOGPersonDetector, VideoInspectionError, VisionAPIError,\n    analyze_evidence_with_gemini, extract_evidence_frames, inspect_video,\n)
+from src.vision import (
+    OpenCVHOGPersonDetector,
+    VideoInspectionError,
+    VisionAPIError,
+    analyze_evidence_with_gemini,
+    extract_evidence_frames,
+    inspect_video,
+)
 
 
 PAGES = [
