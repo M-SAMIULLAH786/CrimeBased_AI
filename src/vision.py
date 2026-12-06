@@ -149,12 +149,22 @@ def _parse_vision_json(text: str, evidence: list[dict]) -> list[dict]:
             confidence = 0.0
         confidence = max(0.0, min(1.0, confidence)) if math.isfinite(confidence) else 0.0
         description = str(item.get("description", "No reliable description returned."))[:500]
+        visible_items = item.get("visible_items", [])
+        if not isinstance(visible_items, list):
+            visible_items = []
+        visible_items = [
+            str(value).strip()[:120]
+            for value in visible_items[:8]
+            if isinstance(value, str) and value.strip()
+        ]
         results.append({
             "timestamp_seconds": float(evidence[index]["timestamp_seconds"]),
             "event_type": event_type,
             "review_priority": priority,
             "confidence_uncalibrated": confidence,
             "description": description,
+            "visible_items": visible_items,
+            "hazard_review_level": priority,
             "model": "gemini-vision",
             "human_review_required": True,
         })
@@ -185,13 +195,17 @@ def analyze_evidence_with_gemini(
             "movement; use 'uncertain' when motion or context is needed. Only use these event_type values: "
             + ", ".join(sorted(VISION_EVENT_TYPES)) + ". "
             "For each frame return one object with frame_index (0-based), event_type, review_priority "
-            "(low, medium, high; this is review attention only, never a danger score), confidence "
-            "(0 to 1, an uncalibrated model estimate), and a short factual description. "
-            "Use high only for clearly visible immediate physical safety concerns such as visible flames "
-            "or a clear collision/physical struggle; otherwise use medium or low. If nothing clear is "
-            "visible use no_clear_safety_event or uncertain. Return JSON only in this exact shape: "
+            "(low, medium, high; this is event-level review urgency only, never a score for a person), "
+            "confidence (0 to 1, an uncalibrated model estimate), a short factual description, and "
+            "visible_items: up to 8 neutral descriptions of clearly visible objects or scene elements. "
+            "Do not label any person as dangerous, suspicious, criminal, threatening, or assign a risk "
+            "score to a person. Do not infer intent, identity, emotion, age, ethnicity, or guilt. "
+            "Review priority applies only to an observable safety event: high for clearly visible immediate "
+            "hazards such as flames or a clear collision; medium for a plausible fall, smoke, or altercation "
+            "that needs prompt human review; low for unclear/minor observations. If no hazard is visible, "
+            "use low and no_clear_safety_event or uncertain. Return JSON only in this exact shape: "
             '{"frames":[{"frame_index":0,"event_type":"uncertain","review_priority":"low",'
-            '"confidence":0.0,"description":"..."}]}.'
+            '"confidence":0.0,"description":"...","visible_items":["red car","road"]}]}.'
         )
     }]
     for index, item in enumerate(evidence):
