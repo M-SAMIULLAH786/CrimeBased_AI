@@ -15,7 +15,7 @@ SafeGuard AI is a local-first public-safety prototype for **area-level incident 
 - Streamlit dashboard with login and incident, sensor, map-summary, alert, model, and camera views.
 - Deterministic synthetic data generation for local testing, clearly labeled as synthetic.
 
-## Quick start (Python 3.12)
+## Quick start (Python 3.11)
 
 ```bash
 python -m venv .venv
@@ -56,11 +56,11 @@ Synthetic data is not evidence about real crime patterns. The model command prin
 
 The public demo runs entirely in Streamlit and uses deterministic synthetic records; it does not connect to the authenticated API, a database, or any paid service. The existing authenticated API-backed dashboard remains available when demo mode is disabled.
 
-1. In Streamlit Community Cloud, create an app from this repository's `main` branch and set the entry point to `dashboard/app.py`. Select **Python 3.12** in Advanced settings.
+1. In Streamlit Community Cloud, create an app from this repository's `main` branch and set the entry point to `dashboard/app.py`. Select **Python 3.11** in Advanced settings.
 2. In **Settings → Secrets**, add `SAFEGUARD_DEMO_MODE = "true"`. The same setting can be provided as an environment variable when running outside Community Cloud.
 3. Deploy. The app opens directly in demo mode with no username or password. Alternatively, use `dashboard/demo.py` as the entry point for the standalone demo.
 
-For local use, set `SAFEGUARD_DEMO_MODE=true` before running `streamlit run dashboard/app.py`. To launch the standalone demo, run `streamlit run dashboard/demo.py`. Demo incidents, sensors, alerts, map summaries, and forecasts are synthetic and labeled as such. Video inspection accepts only files uploaded by the viewer. Optional Gemini review is off unless the viewer selects it and a server-side key is configured; it reviews at most four extracted still frames and returns human-review notes, not verified incidents or alerts. Add `GEMINI_API_KEY` in Streamlit Secrets to enable it; optionally set `SAFEGUARD_VISION_MODEL` (default: `gemini-3.8-flash`). Provider quotas and charges depend on the provider account. Never put the key in source code or commit it.
+For local use, set `SAFEGUARD_DEMO_MODE=true` before running `streamlit run dashboard/app.py`. To launch the standalone demo, run `streamlit run dashboard/demo.py`. Demo incidents, sensors, alerts, map summaries, and forecasts are synthetic and labeled as such. Video inspection accepts only files uploaded by the viewer. Gemini online visual review can analyze up to four extracted still frames and return event-level review priority (low/medium/high), a factual scene description, and neutral visible-item descriptions. Priority applies to a visible safety event only; the app never scores a person's dangerousness, identity, intent, or guilt. Evidence frames are also displayed locally in the dashboard without an API key. Add `GEMINI_API_KEY = "your-key"` in Streamlit Cloud → App settings → Secrets to enable online review; optionally set `SAFEGUARD_VISION_MODEL = "gemini-3.8-flash"`. The key is used server-side and must never be committed. API availability, quotas, and charges depend on the Google account and plan. If no key is configured, offline OpenCV observations and evidence pictures still work.
 
 ## Authenticated backend deployment
 
@@ -70,7 +70,7 @@ The repository includes `render.yaml` for the FastAPI service and a persistent R
 
 1. In Render, choose **New + → Blueprint**, connect this repository, and select `feat/safeguard-ai-prototype` (or the branch you intend to deploy). Review the generated web service and PostgreSQL resource, enter `ADMIN_USERNAME`, and apply the Blueprint.
 2. Wait for the API health check to pass. Copy the actual service URL from Render; its health endpoint is `<Render service URL>/api/health`.
-3. In Streamlit Community Cloud, create an app from this repository and branch, with `dashboard/app.py` as the entry point. Choose **Python 3.12** in Advanced settings. In the app's **Settings → Secrets**, add the root-level key `SAFEGUARD_API_URL = "<actual Render service URL>"` (no trailing slash).
+3. In Streamlit Community Cloud, create an app from this repository and branch, with `dashboard/app.py` as the entry point. Choose **Python 3.11** in Advanced settings. In the app's **Settings → Secrets**, add the root-level key `SAFEGUARD_API_URL = "<actual Render service URL>"` (no trailing slash).
 4. Copy the actual `https://<your-app>.streamlit.app` origin. In Render's API service **Environment**, set `SAFEGUARD_CORS_ORIGINS` to that exact origin (scheme and host only), save, and redeploy.
 5. Read the generated `ADMIN_PASSWORD` from the Render service environment, then sign in to the Streamlit app using it and the configured `ADMIN_USERNAME`. Change/store these values securely; do not commit them.
 
