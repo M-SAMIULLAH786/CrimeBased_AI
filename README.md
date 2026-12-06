@@ -119,3 +119,7 @@ No public dataset is bundled or downloaded. See [Dataset notes](docs/DATASETS.md
 - Geographic outputs are area IDs/coordinates supplied by the operator. They are not validated across jurisdictions.
 
 Contributions should preserve the explicit separation of synthetic and operational data and the human-verification requirement.
+
+### Scenario Lab
+
+The demo includes an interactive what-if scenario calculator. Select a synthetic area, choose a historical baseline window, and apply a hypothetical percentage change to the historical daily average. It visualizes the resulting arithmetic scenario and exports the assumptions as JSON. This is not a predictive model or operational recommendation; outputs are explicitly synthetic and depend only on the user's selected assumptions.
